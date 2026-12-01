@@ -1,0 +1,37 @@
+#easygui-mod
+# 微信 PC 版适配模组
+# 注意：微信界面随版本变化，宏内的元素名/步骤可能需要按实际界面微调。
+# 参数展开规则：宏体内的 $参数 会被替换为带引号的实参。
+
+@name weixin
+@author EasyGUI
+@version 1.0
+@desc 微信 PC 版适配：打开联系人聊天窗口、发送消息（粘贴方式绕过 IME）
+
+# 打开与指定联系人的聊天窗口（Ctrl+F 呼出搜索）
+# 用法: weixin openchat "文件传输助手"
+@macro openchat $contact
+activate "微信"
+waitfor "微信" 5
+send "[Ctrl] f"
+wait(0.5)
+setvalue "搜索" "$contact"
+wait(1.5)
+send "[Enter]"
+wait(1)
+
+# 给联系人发送消息（剪贴板粘贴，绕过中文 IME）
+# 用法: weixin sendmsg "文件传输助手" "测试消息"
+@macro sendmsg $contact $text
+activate "微信"
+waitfor "微信" 5
+send "[Ctrl] f"
+wait(0.5)
+setvalue "搜索" "$contact"
+wait(1.5)
+send "[Enter]"
+wait(1)
+clip $text
+send "[Ctrl] v"
+wait(0.3)
+send "[Enter]"

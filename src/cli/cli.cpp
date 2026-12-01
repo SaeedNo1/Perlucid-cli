@@ -483,6 +483,13 @@ static void ShowHelp() {
         L"会话锁: 同一时刻只允许一个会话操控（防多 agent 抢夺）；命令执行期间持锁，\r\n"
         L"  撞锁返回报错；锁空闲 180s 自动过期，stop/unlock 立即释放。\r\n"
         L"\r\n"
+        L"模组系统 (.egm):\r\n"
+        L"  loadmod \"路径\"                     校验并安装模组（语法/冲突失败抛错误）\r\n"
+        L"  unloadmod \"模组名\"                 卸载模组\r\n"
+        L"  list mods                          列出已安装模组及其宏签名\r\n"
+        L"  模组宏可直接当命令用（$参数自动展开），同名宏用命名空间调用:\r\n"
+        L"    qq sendmsg \"张三\" \"你好\"    或裸名    sendmsg \"张三\" \"你好\"\r\n"
+        L"\r\n"
         L"支持 QT/WIN32/WPF/Electron 等一切暴露 UIA 的框架。默认无光标操作。\r\n");
 }
 static int CmdStatus() {
@@ -539,6 +546,287 @@ static bool ExecuteParsed(const ParsedCmd& p, const std::string& path) {
                     nullptr, nullptr, p.json))
         return false;
     return true;
+}
+
+static bool ParseAndRun(const std::wstring& line, const std::string& path, std::string* activateName);
+
+// ---------------- 模组系统（.egm：EasyGUI Mod） ----------------
+// 模组 = 文本文件，首行 #easygui-mod，@name/@author/@version/@desc/@macro 指令，
+// @macro 体内逐行写 easygui 命令，$参数 在执行时展开为带引号的实参。
+// 安装目录 = exe 同级 mods\；loadmod 校验通过后复制进去，运行时自动扫描加载。
+struct EgMacro {
+    std::wstring name;
+    std::vector<std::wstring> params;   // 不含 $ 前缀
+    std::vector<std::wstring> body;     // 命令行（原始文本）
+    int line = 0;                       // @macro 所在行（报错用）
+};
+struct EgMod {
+    std::wstring name, author, version, desc;
+    std::vector<EgMacro> macros;
+};
+
+static std::wstring ModsDir() {
+    wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
+    wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
+    return std::wstring(dir) + L"\\mods";
+}
+static std::wstring TrimW(const std::wstring& s) {
+    size_t a = s.find_first_not_of(L" \t\r\n");
+    if (a == std::wstring::npos) return L"";
+    size_t b = s.find_last_not_of(L" \t\r\n");
+    return s.substr(a, b - a + 1);
+}
+static void ReplaceAllW(std::wstring& s, const std::wstring& from, const std::wstring& to) {
+    if (from.empty()) return;
+    size_t pos = 0;
+    while ((pos = s.find(from, pos)) != std::wstring::npos) {
+        s.replace(pos, from.size(), to);
+        pos += to.size();
+    }
+}
+static bool ReadTextFileUtf8(const std::wstring& path, std::wstring& out) {
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    DWORD sz = GetFileSize(f, NULL);
+    if (sz == INVALID_FILE_SIZE || sz > 4 * 1024 * 1024) { CloseHandle(f); return false; }
+    std::vector<char> buf(sz + 1);
+    DWORD rd = 0;
+    if (!ReadFile(f, buf.data(), sz, &rd, NULL)) { CloseHandle(f); return false; }
+    CloseHandle(f);
+    const char* p = buf.data();
+    int n = (int)rd;
+    if (n >= 3 && (BYTE)p[0] == 0xEF && (BYTE)p[1] == 0xBB && (BYTE)p[2] == 0xBF) { p += 3; n -= 3; } // 去 BOM
+    int wn = MultiByteToWideChar(CP_UTF8, 0, p, n, NULL, 0);
+    out.resize(wn);
+    if (wn > 0) MultiByteToWideChar(CP_UTF8, 0, p, n, &out[0], wn);
+    return true;
+}
+static bool ValidModName(const std::wstring& n) {
+    if (n.empty() || n.size() > 48) return false;
+    for (wchar_t c : n) if (!iswalnum((wint_t)c) && c != L'_' && c != L'-') return false;
+    return true;
+}
+// 内置命令名（模组宏不得与它们冲突，避免遮蔽核心命令）
+static const wchar_t* const g_builtinCmds[] = {
+    L"list", L"activate", L"cd", L"bringtofront", L"waitfor", L"find", L"snapshot", L"tree",
+    L"move", L"scroll", L"js", L"cdp", L"cdpf", L"cdpshot", L"click", L"dragat", L"drag",
+    L"gettext", L"getimage", L"send", L"sendpost", L"wait", L"clip", L"setvalue", L"setval",
+    L"telluser", L"stop", L"shutdown", L"off", L"restart", L"unlock", L"loadmod", L"unloadmod",
+    L"help", L"?", L"status", L"install", L"uninstall", L"exit", L"quit", L"q", L"mouse",
+    L"winmove", L"winresize", L"winmin", L"winrestore", L"mods"
+};
+static bool IsBuiltinCmd(const std::wstring& n) {
+    for (auto* b : g_builtinCmds) if (_wcsicmp(b, n.c_str()) == 0) return true;
+    return false;
+}
+
+// 解析 .egm 文本；返回错误信息（空串 = 成功），错误带行号
+static std::wstring ParseModText(const std::wstring& text, EgMod& mod) {
+    std::vector<std::wstring> lines;
+    {
+        std::wstring cur;
+        for (wchar_t c : text) {
+            if (c == L'\n') { lines.push_back(cur); cur.clear(); }
+            else cur += c;
+        }
+        lines.push_back(cur);
+    }
+    auto isBlank = [&](const std::wstring& s) { return s.find_first_not_of(L" \t\r\n") == std::wstring::npos; };
+    size_t k = 0;
+    while (k < lines.size() && isBlank(lines[k])) k++;
+    if (k >= lines.size()) return L"文件为空";
+    if (TrimW(lines[k]) != L"#easygui-mod")
+        return L"第 " + std::to_wstring(k + 1) + L" 行：首行必须是 #easygui-mod 头";
+    k++;
+    EgMacro cur;
+    bool inMacro = false;
+    auto flush = [&]() -> std::wstring {
+        if (inMacro) {
+            if (cur.body.empty()) return L"第 " + std::to_wstring(cur.line) + L" 行：宏 '" + cur.name + L"' 内容为空";
+            mod.macros.push_back(cur);
+            inMacro = false;
+        }
+        return L"";
+    };
+    for (; k < lines.size(); k++) {
+        std::wstring t = TrimW(lines[k]);
+        if (t.empty()) continue;
+        if (t[0] == L'#') continue; // 注释
+        if (t[0] == L'@') {
+            std::vector<std::wstring> toks = Tokenize(t.substr(1));
+            if (toks.empty()) return L"第 " + std::to_wstring(k + 1) + L" 行：空指令";
+            std::wstring d = LowerW(toks[0]);
+            std::wstring err = flush();
+            if (!err.empty()) return err;
+            if (d == L"macro") {
+                if (toks.size() < 2) return L"第 " + std::to_wstring(k + 1) + L" 行：@macro 缺少宏名";
+                cur = EgMacro();
+                cur.name = toks[1];
+                cur.line = (int)(k + 1);
+                for (size_t p = 2; p < toks.size(); p++) {
+                    if (toks[p][0] != L'$' || toks[p].size() < 2)
+                        return L"第 " + std::to_wstring(k + 1) + L" 行：参数 '" + toks[p] + L"' 必须以 $ 开头";
+                    cur.params.push_back(toks[p].substr(1));
+                }
+                if (IsBuiltinCmd(cur.name))
+                    return L"第 " + std::to_wstring(k + 1) + L" 行：宏名 '" + cur.name + L"' 与内置命令冲突";
+                if (!ValidModName(cur.name))
+                    return L"第 " + std::to_wstring(k + 1) + L" 行：宏名 '" + cur.name + L"' 含非法字符";
+                inMacro = true;
+            }
+            else if (d == L"name" || d == L"author" || d == L"version" || d == L"desc") {
+                std::wstring val = JoinTail(toks, 1);
+                if (val.empty()) return L"第 " + std::to_wstring(k + 1) + L" 行：@" + d + L" 缺少值";
+                if (d == L"name") {
+                    if (ValidModName(val)) mod.name = val;
+                    else return L"第 " + std::to_wstring(k + 1) + L" 行：@name '" + val + L"' 含非法字符（限字母/数字/_/-，≤48 字符）";
+                }
+                else if (d == L"author") mod.author = val;
+                else if (d == L"version") mod.version = val;
+                else mod.desc = val;
+            }
+            else return L"第 " + std::to_wstring(k + 1) + L" 行：未知指令 @" + toks[0] + L"（支持 name/author/version/desc/macro）";
+        }
+        else {
+            if (!inMacro) return L"第 " + std::to_wstring(k + 1) + L" 行：命令行必须位于 @macro 块内";
+            cur.body.push_back(t);
+        }
+    }
+    std::wstring err = flush();
+    if (!err.empty()) return err;
+    if (mod.name.empty()) return L"缺少 @name 指令";
+    if (mod.macros.empty()) return L"模组未定义任何 @macro";
+    return L"";
+}
+
+// 扫描 mods\*.egm 全部已安装模组（单个损坏只跳过并警告，不影响其它）
+static void LoadInstalledMods(std::vector<EgMod>& out, std::vector<std::wstring>* warnings = nullptr) {
+    std::wstring dir = ModsDir();
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW((dir + L"\\*.egm").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        EgMod mod;
+        std::wstring text;
+        if (!ReadTextFileUtf8(dir + L"\\" + fd.cFileName, text)) {
+            if (warnings) warnings->push_back(std::wstring(L"读取失败: ") + fd.cFileName);
+            continue;
+        }
+        std::wstring err = ParseModText(text, mod);
+        if (!err.empty()) {
+            if (warnings) warnings->push_back(std::wstring(fd.cFileName) + L": " + err);
+            continue;
+        }
+        out.push_back(mod);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+static int DoListMods() {
+    std::vector<std::wstring> warns;
+    std::vector<EgMod> mods;
+    LoadInstalledMods(mods, &warns);
+    for (auto& w : warns) PrintW((std::wstring(L"[WARN] 跳过损坏模组 ") + w + L"\r\n").c_str());
+    if (mods.empty()) { PrintW(L"(未安装任何模组；用 loadmod \"路径\" 安装)\r\n"); return 1; }
+    wchar_t buf[64];
+    for (size_t i = 0; i < mods.size(); i++) {
+        _snwprintf(buf, 63, L"[%d] %s %s", (int)(i + 1), mods[i].name.c_str(),
+                   mods[i].version.empty() ? L"" : (L"v" + mods[i].version).c_str());
+        PrintW(buf);
+        if (!mods[i].author.empty()) PrintW(L"  by " + mods[i].author);
+        PrintW(L"\r\n");
+        if (!mods[i].desc.empty()) PrintW(L"    " + mods[i].desc + L"\r\n");
+        for (auto& m : mods[i].macros) {
+            std::wstring sig = L"    " + m.name;
+            for (auto& p : m.params) sig += L" $" + p;
+            PrintW(sig + L"\r\n");
+        }
+    }
+    return 0;
+}
+
+static int DoLoadMod(const std::wstring& rawPath) {
+    std::wstring path = TrimW(rawPath);
+    while (!path.empty() && (path.front() == L'"' || path.front() == L'\'')) path.erase(0, 1);
+    while (!path.empty() && (path.back() == L'"' || path.back() == L'\'')) path.pop_back();
+    if (path.empty()) { PrintW(L"[ERROR] 用法: loadmod \"模组文件路径\"\r\n"); return 1; }
+    std::wstring text;
+    if (!ReadTextFileUtf8(path, text)) {
+        PrintW(L"[ERROR] loadmod 失败：无法读取文件 '" + path + L"'\r\n"); return 1;
+    }
+    EgMod mod;
+    std::wstring err = ParseModText(text, mod);
+    if (!err.empty()) { PrintW(L"[ERROR] loadmod 失败：" + err + L"\r\n"); return 1; }
+    // 宏与已安装其它模组的冲突提示（同名宏先装者优先）
+    {
+        std::vector<EgMod> installed;
+        LoadInstalledMods(installed);
+        std::wstring dup;
+        for (auto& im : installed) {
+            if (im.name == mod.name) dup += L"同名模组将被覆盖 ";
+            for (auto& m : im.macros)
+                for (auto& nm : mod.macros)
+                    if (_wcsicmp(m.name.c_str(), nm.name.c_str()) == 0 && im.name != mod.name)
+                        PrintW(L"[WARN] 宏 '" + nm.name + L"' 与已安装模组 '" + im.name + L"' 冲突（先装者优先）\r\n");
+        }
+        if (!dup.empty()) PrintW(L"[WARN] " + dup + L"\r\n");
+    }
+    std::wstring dir = ModsDir();
+    CreateDirectoryW(dir.c_str(), NULL);
+    std::wstring dst = dir + L"\\" + mod.name + L".egm";
+    if (!CopyFileW(path.c_str(), dst.c_str(), FALSE)) {
+        PrintW(L"[ERROR] loadmod 失败：写入 mods 目录失败（" + dst + L"）\r\n"); return 1;
+    }
+    std::wstring macros;
+    for (size_t i = 0; i < mod.macros.size(); i++) {
+        if (i) macros += L", ";
+        macros += mod.macros[i].name;
+    }
+    PrintW(L"[OK] 模组 '" + mod.name + L"' 已加载（" + std::to_wstring(mod.macros.size()) + L" 个宏: " + macros + L"）\r\n");
+    PrintW(L"     安装位置: " + dst + L"\r\n");
+    return 0;
+}
+
+static int DoUnloadMod(const std::wstring& rawName) {
+    std::wstring name = TrimW(rawName);
+    if (!ValidModName(name)) { PrintW(L"[ERROR] 用法: unloadmod \"模组名\"\r\n"); return 1; }
+    std::wstring dst = ModsDir() + L"\\" + name + L".egm";
+    if (DeleteFileW(dst.c_str())) { PrintW(L"[OK] 模组 '" + name + L"' 已卸载\r\n"); return 0; }
+    PrintW(L"[ERROR] 未找到已安装模组 '" + name + L"'\r\n"); return 1;
+}
+
+static int g_macroDepth = 0;
+static bool RunMacro(const EgMod& mod, const EgMacro& m, const std::vector<std::wstring>& args,
+                     const std::string& path) {
+    if (g_macroDepth >= 5) { PrintW(L"[ERROR] 宏嵌套过深（可能递归调用），中止\r\n"); return false; }
+    if (args.size() < m.params.size()) {
+        std::wstring need;
+        for (auto& p : m.params) need += L"$" + p + L" ";
+        PrintW(L"[ERROR] 宏 '" + m.name + L"' 需要 " + std::to_wstring(m.params.size()) +
+               L" 个参数: " + need + L"\r\n");
+        return false;
+    }
+    g_macroDepth++;
+    PrintW(L"[mod:" + mod.name + L"] 执行宏 '" + m.name + L"'（" + std::to_wstring(m.body.size()) + L" 步）\r\n");
+    bool ok = true;
+    for (size_t s = 0; s < m.body.size(); s++) {
+        std::wstring line = m.body[s];
+        for (size_t p = 0; p < m.params.size(); p++)
+            ReplaceAllW(line, L"$" + m.params[p], L"\"" + args[p] + L"\"");
+        for (int d = 1; d <= 9 && d <= (int)args.size(); d++) {
+            wchar_t pos[8]; _snwprintf(pos, 7, L"$%d", d);
+            ReplaceAllW(line, pos, L"\"" + args[d - 1] + L"\"");
+        }
+        PrintW(L"  > " + line + L"\r\n");
+        if (!ParseAndRun(line, path, nullptr)) {
+            PrintW(L"[ERROR] 宏 '" + m.name + L"' 第 " + std::to_wstring(s + 1) + L" 步失败，中止\r\n");
+            ok = false;
+            break;
+        }
+    }
+    g_macroDepth--;
+    if (ok) PrintW(L"[OK] 宏 '" + m.name + L"' 执行完成\r\n");
+    return ok;
 }
 
 // ---------------- 引擎停止（优先管道优雅退出：绿光/光标渐隐；失败 taskkill 兜底） ----------------
@@ -613,7 +901,8 @@ static bool ParseAndRun(const std::wstring& line, const std::string& path, std::
             if (!tgt.empty()) p.arg1 = WtoU(tgt); // list element "窗口名" 单命令直达
         }
         else if (w == L"image" || w == L"images") strncpy(p.cmd, EG_CMD_IMAGES, 23);
-        else { PrintW(L"[ERROR] list 的对象: windows / element / image\r\n"); return false; }
+        else if (w == L"mods") { return DoListMods() == 0; }
+        else { PrintW(L"[ERROR] list 的对象: windows / element / image / mods\r\n"); return false; }
         p.valid = true;
     }
     else if (c0 == L"activate" || c0 == L"cd") {
@@ -1165,11 +1454,43 @@ static bool ParseAndRun(const std::wstring& line, const std::string& path, std::
         PrintW(L"[OK] 会话锁已解除\r\n");
         return true;
     }
+    else if (c0 == L"loadmod") {
+        // loadmod "路径" —— 校验并安装 .egm 模组（失败抛错误）
+        return DoLoadMod(JoinTail(toks, i + 1)) == 0;
+    }
+    else if (c0 == L"unloadmod") {
+        // unloadmod "模组名" —— 从 mods 目录卸载
+        return DoUnloadMod(JoinTail(toks, i + 1)) == 0;
+    }
     else if (c0 == L"restart") {
         strncpy(p.cmd, EG_CMD_RESTART, 23);
         p.valid = true;
     }
     else {
+        // 模组宏调度：两种形式 —— ① 裸宏名（首个匹配的模组）② "模组名 宏名"（命名空间调用）
+        std::vector<std::wstring> warns;
+        std::vector<EgMod> mods;
+        LoadInstalledMods(mods, &warns);
+        for (auto& w : warns) PrintW(L"[WARN] 跳过损坏模组 " + w + L"\r\n");
+        // ② 命名空间：c0 == 模组名，toks[i+1] == 宏名
+        if (toks.size() > i + 1) {
+            for (auto& mod : mods) {
+                if (LowerW(mod.name) != c0) continue;
+                std::wstring mn = LowerW(toks[i + 1]);
+                for (auto& m : mod.macros)
+                    if (LowerW(m.name) == mn) {
+                        std::vector<std::wstring> args(toks.begin() + i + 2, toks.end());
+                        return RunMacro(mod, m, args, path);
+                    }
+                PrintW(L"[ERROR] 模组 '" + mod.name + L"' 没有宏 '" + toks[i + 1] + L"'（list mods 查看可用宏）\r\n");
+                return false;
+            }
+        }
+        // ① 裸宏名：遍历全部模组，首个匹配者胜出
+        std::vector<std::wstring> args(toks.begin() + i + 1, toks.end());
+        for (auto& mod : mods)
+            for (auto& m : mod.macros)
+                if (LowerW(m.name) == c0) return RunMacro(mod, m, args, path);
         PrintW((std::wstring(L"[ERROR] 未知命令: ") + toks[i] + L"（输入 help 查看帮助）\r\n").c_str());
         return false;
     }

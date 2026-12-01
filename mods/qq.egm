@@ -1,0 +1,35 @@
+#easygui-mod
+# QQ 桌面版适配模组（QQ NT / Electron 架构）
+# 注意：QQ 界面随版本变化，宏内的元素名/步骤可能需要按实际界面微调。
+# 参数展开规则：宏体内的 $参数 会被替换为带引号的实参。
+
+@name qq
+@author EasyGUI
+@version 1.0
+@desc QQ 桌面版适配：打开联系人聊天窗口、发送消息（粘贴方式绕过 IME）
+
+# 打开与指定联系人的聊天窗口
+# 用法: qq openchat "张三"
+@macro openchat $contact
+activate "QQ"
+waitfor "QQ" 5
+click "搜索"
+setvalue "搜索" "$contact"
+wait(1.5)
+send "[Enter]"
+wait(1)
+
+# 给联系人发送消息（剪贴板粘贴，绕过中文 IME）
+# 用法: qq sendmsg "张三" "晚上好"
+@macro sendmsg $contact $text
+activate "QQ"
+waitfor "QQ" 5
+click "搜索"
+setvalue "搜索" "$contact"
+wait(1.5)
+send "[Enter]"
+wait(1)
+clip $text
+send "[Ctrl] v"
+wait(0.3)
+send "[Enter]"

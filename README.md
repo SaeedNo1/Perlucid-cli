@@ -12,6 +12,7 @@ EasyGUI is built on Windows UI Automation (UIA). It organizes windows and elemen
 - **telluser message window**: `telluser "markdown"` shows rich messages in a bottom-right window (headings / lists / bold / code, draggable, scrollable, resizable)
 - **Web automation**: `js` (omnibox injection), `cdp` / `cdpf` (Chrome DevTools Protocol, no length limit), `sendpost` (PostMessage bypassing Chromium TSF)
 - **Session lock**: only one session may control the GUI at a time — prevents multiple agents from fighting over control; locks expire after 180s idle, `unlock` force-releases
+- **Mod system**: `.egm` text mods adapt custom UIs (shipped: QQ, WeChat); `easygui loadmod "path"` validates and installs (detailed errors on failure), macros become callable commands with `$param` expansion and `modname macroname` namespacing
 - **Agent-friendly**: engine prints a system prompt (usage / rules / command cheat sheet) on first launch; `--json` structured output; `snapshot --b64` screenshots ready to consume
 - **Zero UAC**: user-mode engine (HKCU Run autostart); install/uninstall never requires admin
 
@@ -86,6 +87,8 @@ easygui stop
 | `js "code"` / `cdp [urlMatch] "code"` / `cdpf "file"` | Execute JS in web pages (omnibox / CDP / CDP file injection) |
 | `cdpshot "path.png" [urlMatch]` | CDP virtual screenshot |
 | `telluser "markdown"` | Show a message to the user in an on-screen window |
+| `loadmod "path"` / `unloadmod "name"` / `list mods` | Install / uninstall / list `.egm` mods |
+| `qq sendmsg "Alice" "hi"` (mod macros) | Mod macros are callable as commands; disambiguate same-name macros via `modname macroname` |
 | `mouse prefix` | Prepend `mouse` to any interactive command for a real cursor |
 | `stop` / `unlock` / `status` / `install` / `uninstall` | Management commands |
 
@@ -113,6 +116,43 @@ easygui_engine.exe + easygui_core.dll (user-mode UIA engine)
 - This tool **really controls the GUI on your screen**; the green glow and virtual cursor always indicate its state — run `easygui stop` when done
 - The engine runs unprivileged with no elevation surface; UAC prompts live on the secure desktop and cannot be automated (let the user click those)
 - Pipe ACL is narrowed to the current user SID; the session lock prevents concurrent agents from interfering
+
+## Mods
+
+`.egm` (EasyGUI Mod) is a plain-text format that adapts EasyGUI to custom applications. Example (`mods/qq.egm`):
+
+```
+#easygui-mod
+@name qq
+@version 1.0
+@desc QQ desktop adapter
+
+@macro sendmsg $contact $text
+activate "QQ"
+setvalue "搜索" "$contact"
+wait(1.5)
+send "[Enter]"
+clip $text
+send "[Ctrl] v"
+send "[Enter]"
+```
+
+Install and use:
+
+```
+easygui loadmod "mods/qq.egm"     :: validates; detailed error with line number on failure
+easygui list mods                 :: installed mods and macro signatures
+easygui qq sendmsg "张三" "晚上好"   :: namespaced call (modname macroname)
+easygui sendmsg "张三" "晚上好"      :: bare call (first mod defining the macro wins)
+easygui unloadmod "qq"
+```
+
+Notes:
+
+- `$params` expand to quoted arguments at run time; `$1..$9` positional forms also work
+- Macro bodies are ordinary easygui commands, executed step by step with echo; the macro aborts on the first failing step
+- Macro names cannot shadow built-in commands; the `mods\` directory next to the exe holds installed mods
+- Shipped mods (`mods/qq.egm`, `mods/weixin.egm`) are best-effort templates — element names may need tuning for your app version
 
 ## License
 
