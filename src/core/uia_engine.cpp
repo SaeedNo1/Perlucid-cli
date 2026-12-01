@@ -217,15 +217,36 @@ static IUIAutomationElement* WalkChildrenFind(IUIAutomationElement* parent, cons
 }
 
 // 深度优先搜索（限深度与节点数），返回第一个名称匹配的元素（调用方拥有引用）
+// 优先返回屏幕可见实例：虚拟化列表（QQNT 会话列表等）会保留大量屏外缓冲节点，
+// 同名元素第一命中常是屏外副本，点击会落在窗口外无效——先找可见者，找不到再退回首命中
+static bool ElemOnScreen(IUIAutomationElement* el) {
+    RECT r{};
+    if (FAILED(el->get_CurrentBoundingRectangle(&r))) return false;
+    if (r.right - r.left <= 0 || r.bottom - r.top <= 0) return false;
+    int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    return r.left < vx + vw && r.right > vx && r.top < vy + vh && r.bottom > vy;
+}
 static IUIAutomationElement* DfsFindRec(IUIAutomationElement* el, const std::wstring& key,
                                         int depth, int& visited, int maxNodes) {
     if (depth <= 0 || visited >= maxNodes) return NULL;
     IUIAutomationElement* child = NULL;
     if (FAILED(g_walker->GetFirstChildElement(el, &child)) || !child) return NULL;
     IUIAutomationElement* result = NULL;
+    IUIAutomationElement* fallback = NULL;
     while (child && visited < maxNodes && !result) {
         visited++;
-        if (IsControlElem(child) && NameMatch(child, key) && !IsEmptyWindow(child)) { result = child; break; }
+        if (IsControlElem(child) && NameMatch(child, key) && !IsEmptyWindow(child)) {
+            if (ElemOnScreen(child)) { result = child; break; }
+            if (!fallback) fallback = child; // 屏外副本：记为兜底，继续找可见实例
+            IUIAutomationElement* next = NULL;
+            if (FAILED(g_walker->GetNextSiblingElement(child, &next))) next = NULL;
+            if (!fallback || child != fallback) child->Release();
+            child = next;
+            continue;
+        }
         IUIAutomationElement* sub = DfsFindRec(child, key, depth - 1, visited, maxNodes);
         if (sub) { result = sub; }
         else {
@@ -235,13 +256,15 @@ static IUIAutomationElement* DfsFindRec(IUIAutomationElement* el, const std::wst
             child = next;
         }
     }
+    if (!result && fallback) return fallback; // 仅屏外副本命中：退回首命中（child==fallback 时引用转移）
     if (child && !result) child->Release(); // visited 达上限时清理
     return result; // 命中时 child/result 的引用转移给调用方
 }
 
 static IUIAutomationElement* DfsFind(IUIAutomationElement* root, const std::wstring& key, int maxNodes) {
     int visited = 0;
-    return DfsFindRec(root, key, 10, visited, maxNodes);
+    // QQNT/Electron 深树：会话列表 Text 项在深度 12 层，10 会漏（QQ 适配实测）
+    return DfsFindRec(root, key, 14, visited, maxNodes);
 }
 
 static IUIAutomationElement* ResolveSegment(IUIAutomationElement* cur, const std::wstring& seg) {
@@ -837,6 +860,24 @@ static void SendTextSegment(const std::wstring& text, std::vector<DWORD>& held) 
                                            VK_OEM_5, VK_OEM_1, VK_OEM_7, VK_OEM_COMMA, VK_OEM_PERIOD, VK_OEM_2 };
             size_t si = syms.find(c);
             if (si != std::wstring::npos) { SendVkTap(symvk[si]); flushHeld(); continue; }
+        }
+        // QQNT/Chromium 会丢弃 KEYEVENTF_UNICODE 注入（实测 SendKeys 的 VK+扫描码可达而
+        // UNICODE 事件被忽略）：可映射字符一律优先走 VK+扫描码路径，无法映射再退回 UNICODE
+        {
+            SHORT vs = VkKeyScanW(c);
+            if (vs != -1) {
+                BYTE fl = (BYTE)((vs >> 8) & 0xFF);
+                DWORD vk = (DWORD)(vs & 0xFF);
+                // 需要 Ctrl/Alt 参与的字符不强制走 VK（会污染修饰键状态），退回 UNICODE
+                if (!(fl & (2 | 4))) {
+                    bool sh = (fl & 1) != 0;
+                    if (sh) SendVk(VK_SHIFT, false);
+                    SendVkTap(vk);
+                    if (sh) SendVk(VK_SHIFT, true);
+                    flushHeld();
+                    continue;
+                }
+            }
         }
         SendUnicodeChar(c);
         flushHeld();
