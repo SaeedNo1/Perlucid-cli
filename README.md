@@ -1,118 +1,118 @@
 # EasyGUI-cli
 
-把 Windows GUI 变成 CLI —— 用命令行操控任意桌面应用，为 AI Agent 而生。
+Turn Windows GUI into a CLI — drive any desktop application from the command line. Built for AI agents.
 
-EasyGUI 基于 Windows UI Automation（UIA）引擎，把窗口和元素组织成可导航的路径树（`~` 是桌面根，`~/窗口名/子元素` 是路径，`activate` 类似 `cd`），让 agent 通过 cmd/PowerShell 就能发现、点击、输入、截屏、滚动、拖拽任何暴露 UIA 的应用（Win32 / Qt / WPF / Electron / UWP 等）。
+EasyGUI is built on Windows UI Automation (UIA). It organizes windows and elements into a navigable path tree (`~` is the desktop root, `~/window/element` is a path, `activate` works like `cd`), so an agent can discover, click, type, screenshot, scroll and drag any app that exposes UIA — Win32 / Qt / WPF / Electron / UWP — entirely from cmd/PowerShell.
 
-## 特性
+## Features
 
-- **路径式导航**：`activate "记事本" → click "确定"`，像操作文件系统一样操作 GUI
-- **无光标操控**：默认 UIA Invoke/消息点击，不打扰真人；`mouse` 前缀切换真实光标（先加速后减速平滑移动）
-- **可视化反馈**：引擎运行期间屏幕四周绿光晕 + 常驻虚拟光标；点击/拖拽时飞向目标并显示标签，用户随时知道 agent 在做什么
-- **telluser 消息窗**：`telluser "markdown"` 在屏幕右下角向用户展示消息（支持标题/列表/加粗/代码，可拖动/滚轮/调整大小）
-- **网页操控**：`js`（地址栏注入）、`cdp`/`cdpf`（CDP 调试协议，无长度限制）、`sendpost`（PostMessage 直投，绕过 Chromium TSF）
-- **会话锁**：同一时刻只允许一个会话操控，防止多个 agent 抢夺控制权；撞锁报错、空闲 180s 自动过期、`unlock` 强制解除
-- **Agent 友好**：引擎首次启动返回系统提示词（用法/铁律/命令速查）；`--json` 结构化输出；`snapshot --b64` 即取即用
-- **零 UAC**：用户态引擎（HKCU Run 登录自启），安装/卸载全程无管理员权限
+- **Path-based navigation**: `activate "Notepad" → click "OK"` — operate the GUI like a filesystem
+- **Cursor-free control**: UIA Invoke / message-based clicks by default; add the `mouse` prefix for a real cursor with smooth accelerate/decelerate movement
+- **Visual feedback**: green screen glow + persistent virtual cursor while the engine runs; it flies to targets on click/drag so users always see what the agent is doing
+- **telluser message window**: `telluser "markdown"` shows rich messages in a bottom-right window (headings / lists / bold / code, draggable, scrollable, resizable)
+- **Web automation**: `js` (omnibox injection), `cdp` / `cdpf` (Chrome DevTools Protocol, no length limit), `sendpost` (PostMessage bypassing Chromium TSF)
+- **Session lock**: only one session may control the GUI at a time — prevents multiple agents from fighting over control; locks expire after 180s idle, `unlock` force-releases
+- **Agent-friendly**: engine prints a system prompt (usage / rules / command cheat sheet) on first launch; `--json` structured output; `snapshot --b64` screenshots ready to consume
+- **Zero UAC**: user-mode engine (HKCU Run autostart); install/uninstall never requires admin
 
-## 安装
+## Installation
 
-### 方式一：下载发行版
+### Option 1: Download a release
 
-从 [Releases](https://gitee.com/SaeedNo1/easygui-cli/releases) 下载 zip，解压到任意目录，然后在目录下运行：
+Grab the zip from [Releases](https://github.com/SaeedNo1/easygui-cli/releases), extract anywhere, then run:
 
 ```
 easygui install
 ```
 
-即可把目录加入用户 PATH 并配置登录自启（无 UAC），新开终端后 `easygui` 全局可用。
+This adds the directory to your user PATH and configures login autostart (no UAC). `easygui` is available globally in new terminals.
 
-### 方式二：源码构建
+### Option 2: Build from source
 
-依赖 [MinGW-w64](https://winlibs.com/)（g++ ≥ 13）：
+Requires [MinGW-w64](https://winlibs.com/) (g++ ≥ 13):
 
 ```
 build.bat
 ```
 
-产物在 `bin\`（easygui.exe / easygui_engine.exe / easygui_core.dll），同样运行 `easygui install`。
+Artifacts land in `bin\` (easygui.exe / easygui_engine.exe / easygui_core.dll); run `easygui install` afterwards.
 
-## 快速上手
+## Quick Start
 
 ```powershell
-# 发现窗口
+# Discover windows
 easygui 'list windows'
 
-# 切换目标（类似 cd，支持标题短子串匹配）
-easygui 'activate "记事本"'
+# Switch target (like cd; matches title substrings)
+easygui 'activate "Notepad"'
 
-# 发现元素（全树缩进输出 / 当前层级列表）
+# Discover elements
 easygui 'tree'
 easygui 'list element'
 
-# 操作
-easygui 'click "确定"'
-easygui 'setvalue "地址和搜索栏" "https://gitee.com"'
+# Act
+easygui 'click "OK"'
+easygui 'setvalue "Address bar" "https://github.com"'
 easygui 'send "[Ctrl] s"'
 easygui 'scroll down 5'
 
-# 验证（截图以 base64 直接返回，agent 即取即用）
+# Verify (screenshot returned inline as base64)
 easygui 'snapshot --b64'
 
-# 用完关闭引擎（绿光晕与虚拟光标消失）
+# Done — shut the engine down (glow and virtual cursor disappear)
 easygui stop
 ```
 
-## 命令速查
+## Command Cheat Sheet
 
-| 命令 | 说明 |
-|------|------|
-| `list windows` / `tree ["窗口"]` / `list element` | 发现窗口与元素（尾部加 `--json` 输出 JSON） |
-| `waitfor "名" [秒]` | 轮询等待窗口/元素出现（默认 10s） |
-| `find "名"` | 跨全部顶层窗口深搜元素，输出路径 |
-| `activate "名"` / `activate ~` | 切换操作目标（类似 cd） |
-| `bringtofront "窗口"` | 把窗口提到前台 |
-| `click [left\|right] ["名"]` / `click at (x,y)` | 点击元素 / 物理坐标点击（UIA 盲区救急） |
-| `drag "名" to (x,y)` / `dragat (x1,y1) to (x2,y2)` | 拖拽元素 / 坐标拖拽（起点在标题栏时自动改为移窗） |
-| `winmove "窗口" (x,y)` / `winresize "窗口" (w,h)` | 移动 / 调整窗口大小 |
-| `winmin "窗口"` / `winrestore "窗口"` | 最小化 / 还原窗口 |
-| `setvalue "元素" "内容"` | 直写元素文本（UIA ValuePattern，无需焦点） |
-| `send "序列" wait(秒)` | 键盘输入（`[Ctrl]` `[Enter]` `\n` 等） |
-| `sendpost "文字"` | PostMessage 直投字符（Chromium 编辑器输入通道） |
-| `clip "文本"` / `clip` | 写 / 读剪贴板（中文输入正解：clip + Ctrl+V） |
-| `scroll (up\|down) [n]` | 滚轮 |
-| `gettext ["名"] [from N%] [to M%]` | 读元素文本 |
-| `snapshot ["窗口"]` / `snapshot --b64` | 截屏输出 PNG 路径 / base64 |
-| `js "代码"` / `cdp [url匹配] "代码"` / `cdpf "文件"` | 网页执行 JS（地址栏 / CDP / CDP 文件注入） |
-| `cdpshot "路径.png" [url匹配]` | CDP 虚拟截图 |
-| `telluser "markdown"` | 在屏幕右下角消息窗向用户展示信息 |
-| `mouse 前缀` | 任意交互命令前加 `mouse` 使用真实光标 |
-| `stop` / `unlock` / `status` / `install` / `uninstall` | 管理命令 |
+| Command | Description |
+|---------|-------------|
+| `list windows` / `tree ["win"]` / `list element` | Discover windows and elements (append `--json` for structured output) |
+| `waitfor "name" [sec]` | Poll until a window/element appears (default 10s) |
+| `find "name"` | Deep-search elements across all top-level windows, print paths |
+| `activate "name"` / `activate ~` | Switch operation target (like cd) |
+| `bringtofront "win"` | Bring window to front |
+| `click [left\|right] ["name"]` / `click at (x,y)` | Click element / physical coordinate click (UIA blind spots) |
+| `drag "name" to (x,y)` / `dragat (x1,y1) to (x2,y2)` | Drag element / coordinate drag (auto window-move when starting on a title bar) |
+| `winmove "win" (x,y)` / `winresize "win" (w,h)` | Move / resize a window |
+| `winmin "win"` / `winrestore "win"` | Minimize / restore a window |
+| `setvalue "el" "text"` | Write element text directly (UIA ValuePattern, no focus needed) |
+| `send "seq" wait(sec)` | Keyboard input (`[Ctrl]` `[Enter]` `\n` ...) |
+| `sendpost "text"` | PostMessage character injection (Chromium editor input channel) |
+| `clip "text"` / `clip` | Write / read clipboard (CJK input: clip + Ctrl+V) |
+| `scroll (up\|down) [n]` | Mouse wheel |
+| `gettext ["el"] [from N%] [to M%]` | Read element text |
+| `snapshot ["win"]` / `snapshot --b64` | Screenshot to PNG path / inline base64 |
+| `js "code"` / `cdp [urlMatch] "code"` / `cdpf "file"` | Execute JS in web pages (omnibox / CDP / CDP file injection) |
+| `cdpshot "path.png" [urlMatch]` | CDP virtual screenshot |
+| `telluser "markdown"` | Show a message to the user in an on-screen window |
+| `mouse prefix` | Prepend `mouse` to any interactive command for a real cursor |
+| `stop` / `unlock` / `status` / `install` / `uninstall` | Management commands |
 
-## 架构
+## Architecture
 
 ```
-easygui.exe (CLI + 交互 REPL)
-      │  命名管道 \\.\pipe\EasyGUI
+easygui.exe (CLI + interactive REPL)
+      │  named pipe \\.\pipe\EasyGUI
       ▼
-easygui_engine.exe + easygui_core.dll (UIA 引擎，用户态常驻)
+easygui_engine.exe + easygui_core.dll (user-mode UIA engine)
       │
-      ├── uia_engine.cpp   UIA 树遍历 / 点击 / 拖拽 / 窗口管理
-      ├── cdp_client.cpp   Chrome DevTools 协议（网页 JS / 虚拟截图）
-      ├── overlay.cpp      绿光晕 + 虚拟光标 + 启动横幅
-      ├── telluser.cpp     markdown 消息窗
-      └── mouse/screen     真实鼠标 / 截屏
+      ├── uia_engine.cpp   UIA tree walking / clicks / drags / window management
+      ├── cdp_client.cpp   Chrome DevTools Protocol (page JS / virtual screenshots)
+      ├── overlay.cpp      green glow + virtual cursor + startup banner
+      ├── telluser.cpp     markdown message window
+      └── mouse/screen     real mouse / screen capture
 ```
 
-- 引擎以当前用户权限常驻（登录自启），互斥体防多实例，管道 ACL 仅限当前用户 SID
-- 热替换：编译新 dll 后 `easygui restart`，守护进程自动拉起加载新 dll（零 UAC）
-- 管道断开时 CLI 自动拉起引擎（约 2 秒就绪）
+- The engine runs as the current user (login autostart), single instance via mutex, pipe ACL restricted to the current user SID
+- Hot swap: build a new dll and run `easygui restart` — a watchdog relaunches the engine with the new dll (zero UAC)
+- If the pipe is unreachable, the CLI auto-spawns the engine (~2s to ready)
 
-## 安全与边界
+## Safety & Boundaries
 
-- 本工具会**真实操控屏幕上的 GUI**，绿光晕与虚拟光标始终提示当前状态；用完请 `easygui stop`
-- 引擎以普通用户权限运行，不存在提权面；UAC 弹窗运行在安全桌面，无法自动化（请用户自己点）
-- 管道 ACL 收窄到当前用户 SID；会话锁防止多 agent 并发抢夺
+- This tool **really controls the GUI on your screen**; the green glow and virtual cursor always indicate its state — run `easygui stop` when done
+- The engine runs unprivileged with no elevation surface; UAC prompts live on the secure desktop and cannot be automated (let the user click those)
+- Pipe ACL is narrowed to the current user SID; the session lock prevents concurrent agents from interfering
 
 ## License
 
