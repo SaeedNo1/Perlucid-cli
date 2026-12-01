@@ -1,0 +1,6 @@
+LIBRARY easygui_core
+EXPORTS
+    EgRunPipeServer
+    EgEnsureInstalled
+    EgInstallService
+    EgUninstallService

@@ -1,0 +1,1364 @@
+// easygui.exe：CLI 前端
+// 用法：
+//   easygui                        进入交互 Shell（提示符 easygui ~/窗口/子元素>）
+//   easygui <命令>                 单命令执行，本次会话默认 activate ~
+//   easygui help|status|install|uninstall
+// 命令语法（与 PowerShell 风格一致，支持引号紧贴如 at"name"）：
+//   list windows | list element | list image
+//   activate ~ | activate "窗口或元素名"（别名 cd）
+//   bringtofront "窗口名"
+//   snapshot ["窗口名"]
+//   click [left|right] ["元素名"]
+//   drag "元素或窗口名" to (x,y)
+//   gettext ["元素名"] [from N%] [to M%]（可写 at"name"）
+//   getimage "图像名"
+//   任意命令前可加 mouse 前缀使用真实光标（平滑移动），默认 UIA 无光标
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shellapi.h>
+#include <tlhelp32.h>
+#include <stdio.h>
+#include <time.h>
+#include <string>
+#include <vector>
+#include "eg_ipc.h"
+
+// ---------------- 控制台 UTF-16 输入输出 ----------------
+static bool g_stdoutIsConsole = true;
+
+static void PrintW(const std::wstring& w) {
+    if (g_stdoutIsConsole) {
+        DWORD written = 0;
+        WriteConsoleW(GetStdHandle(STD_OUTPUT_HANDLE), w.c_str(), (DWORD)w.size(), &written, NULL);
+    }
+    else {
+        int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), NULL, 0, NULL, NULL);
+        std::string s(n, 0);
+        WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &s[0], n, NULL, NULL);
+        DWORD written = 0;
+        WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), s.data(), (DWORD)s.size(), &written, NULL);
+    }
+}
+static void PrintUtf8(const std::string& s) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), NULL, 0);
+    std::wstring w(n, 0);
+    if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), &w[0], n);
+    PrintW(w);
+    PrintW(L"\r\n");
+}
+static std::wstring ReadLine() {
+    HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD read = 0, mode = 0;
+    if (GetConsoleMode(h, &mode)) {
+        wchar_t buf[4096] = L"";
+        ReadConsoleW(h, buf, 4095, &read, NULL);
+        std::wstring line(buf, read);
+        while (!line.empty() && (line.back() == L'\n' || line.back() == L'\r')) line.pop_back();
+        if (!line.empty() && line[0] == 0xFEFF) line.erase(0, 1); // 去 UTF-8 BOM
+        return line;
+    }
+    // 文件/管道输入：行缓冲（ReadFile 可能一次读入多行）
+    static std::wstring pending;
+    static bool eof = false;
+    for (;;) {
+        size_t pos = pending.find(L'\n');
+        if (pos != std::wstring::npos) {
+            std::wstring line = pending.substr(0, pos);
+            pending.erase(0, pos + 1);
+            while (!line.empty() && line.back() == L'\r') line.pop_back();
+            if (!line.empty() && line[0] == 0xFEFF) line.erase(0, 1);
+            return line;
+        }
+        if (eof) {
+            if (pending.empty()) return L"\x0001EXIT_EOF";
+            std::wstring line = pending; pending.clear();
+            while (!line.empty() && line.back() == L'\r') line.pop_back();
+            return line;
+        }
+        char abuf[4096] = "";
+        if (!ReadFile(h, abuf, 4095, &read, NULL) || read == 0) { eof = true; continue; }
+        int n = MultiByteToWideChar(CP_UTF8, 0, abuf, read, NULL, 0);
+        std::wstring w(n, 0);
+        if (n > 0) MultiByteToWideChar(CP_UTF8, 0, abuf, read, &w[0], n);
+        pending += w;
+    }
+}
+
+// ---------------- 分词：引号作为硬分隔符（支持 at"name" / from"20%" 紧贴写法） ----------------
+static std::vector<std::wstring> Tokenize(const std::wstring& line) {
+    std::vector<std::wstring> out;
+    std::wstring cur;
+    bool inQuote = false;
+    for (wchar_t c : line) {
+        if (c == L'"') {
+            if (inQuote || !cur.empty()) { out.push_back(cur); cur.clear(); }
+            inQuote = !inQuote;
+        }
+        else if (c == L' ' || c == L'\t') {
+            if (inQuote) cur += c;                    // 引号内的空格保留
+            else if (!cur.empty()) { out.push_back(cur); cur.clear(); }
+        }
+        else cur += c;
+    }
+    if (!cur.empty()) out.push_back(cur);
+    return out;
+}
+static std::wstring LowerW(std::wstring s) {
+    for (auto& c : s) c = (wchar_t)towlower(c);
+    return s;
+}
+static bool ParsePercent(const std::wstring& s, long& v) {
+    if (s.empty()) return false;
+    wchar_t* end = NULL;
+    v = wcstol(s.c_str(), &end, 10);
+    return end != s.c_str();
+}
+static bool ParseXY(const std::wstring& s, long& x, long& y) {
+    std::wstring t = s;
+    // 去括号
+    if (!t.empty() && t.front() == L'(') t = t.substr(1);
+    if (!t.empty() && t.back() == L')') t.pop_back();
+    size_t comma = t.find(L',');
+    if (comma == std::wstring::npos) comma = t.find(L' ');
+    if (comma == std::wstring::npos) return false;
+    wchar_t* end = NULL;
+    x = wcstol(t.c_str(), &end, 10);
+    y = wcstol(t.c_str() + comma + 1, &end, 10);
+    return true;
+}
+// 收集 from 起始到行尾/停止词之间的 token，空格拼接（容错：PowerShell 会吞内嵌引号）
+static std::wstring JoinTail(const std::vector<std::wstring>& toks, size_t start,
+                             const wchar_t* stop1 = NULL, const wchar_t* stop2 = NULL) {
+    std::wstring out;
+    for (size_t k = start; k < toks.size(); k++) {
+        if (stop1 && LowerW(toks[k]) == stop1) break;
+        if (stop2 && LowerW(toks[k]) == stop2) break;
+        if (!out.empty()) out += L" ";
+        out += toks[k];
+    }
+    return out;
+}
+static std::string WtoU(const std::wstring& w) {
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, NULL, 0, NULL, NULL);
+    std::string s(n, 0);
+    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, &s[0], n, NULL, NULL);
+    if (!s.empty() && s.back() == '\0') s.pop_back();
+    return s;
+}
+
+// ---------------- 管道通信 ----------------
+typedef HRESULT (*CoreFn)();
+static bool CallCoreExport(const wchar_t* fnName) {
+    wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
+    wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
+    wchar_t dll[MAX_PATH]; _snwprintf(dll, MAX_PATH - 1, L"%s\\easygui_core.dll", dir);
+    HMODULE core = LoadLibraryW(dll);
+    if (!core) return false;
+    CoreFn f = (CoreFn)GetProcAddress(core, "EgInstallService");
+    if (wcscmp(fnName, L"EgUninstallService") == 0)
+        f = (CoreFn)GetProcAddress(core, "EgUninstallService");
+    else if (wcscmp(fnName, L"EgEnsureInstalled") == 0)
+        f = (CoreFn)GetProcAddress(core, "EgEnsureInstalled");
+    if (!f) return false;
+    return SUCCEEDED(f());
+}
+
+// 以当前用户身份拉起引擎（无 UAC，detached）
+static bool g_engineNewlySpawned = false; // 本次进程拉起了引擎 → 需返回 agent 提示词
+static bool SpawnEngine() {
+    wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
+    wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
+    std::wstring cmd = std::wstring(L"\"") + dir + L"\\easygui_engine.exe\" --bg";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(NULL, &cmd[0], NULL, NULL, FALSE,
+                        CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT,
+                        NULL, NULL, &si, &pi)) return false;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    g_engineNewlySpawned = true;
+    return true;
+}
+
+static bool g_autoSpawnEngine = true; // status 命令置 false（只探测不拉起）
+
+// ---------------- 会话锁（防多 agent 抢夺控制权） ----------------
+// bin\session.lock 内容："pid lastEpoch"。命令执行期间持锁，退出释放（进程崩溃靠
+// TTL 过期 + PID 存活检测自动接管）。全部操作 fail-open：锁自身出问题绝不阻塞工具。
+static const long SESSION_TTL_SEC = 180;
+
+static std::wstring SessionLockPath() {
+    wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
+    wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
+    return std::wstring(dir) + L"\\session.lock";
+}
+// PID 是否为存活的 easygui.exe 进程（防 PID 复用误判 + 防死进程僵尸锁）
+static bool ProcIsEasyGUI(DWORD pid) {
+    if (!pid) return false;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return false;
+    wchar_t name[MAX_PATH] = L"";
+    DWORD sz = MAX_PATH;
+    BOOL ok = QueryFullProcessImageNameW(h, 0, name, &sz);
+    CloseHandle(h);
+    if (!ok) return false;
+    size_t len = wcslen(name);
+    const wchar_t* suffix = L"easygui.exe";
+    size_t sl = wcslen(suffix);
+    if (len < sl) return false;
+    return _wcsicmp(name + len - sl, suffix) == 0;
+}
+static bool ReadLockFile(DWORD& pid, __time64_t& lastTs) {
+    HANDLE f = CreateFileW(SessionLockPath().c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    char buf[128] = "";
+    DWORD rd = 0;
+    bool ok = ReadFile(f, buf, 127, &rd, NULL) && rd > 0;
+    CloseHandle(f);
+    if (!ok) return false;
+    buf[rd] = 0;
+    const char* p = buf;
+    if (rd >= 3 && (BYTE)p[0] == 0xEF && (BYTE)p[1] == 0xBB && (BYTE)p[2] == 0xBF) p += 3; // 容忍 UTF-8 BOM
+    return (sscanf(p, "%lu %lld", &pid, &lastTs) == 2);
+}
+static bool WriteLockFile(DWORD pid) {
+    HANDLE f = CreateFileW(SessionLockPath().c_str(), GENERIC_WRITE,
+                           FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    char buf[64];
+    int n = snprintf(buf, 64, "%lu %lld", (unsigned long)pid, (__int64)time(NULL));
+    DWORD wr = 0;
+    WriteFile(f, buf, (DWORD)n, &wr, NULL);
+    CloseHandle(f);
+    return wr == (DWORD)n;
+}
+static bool TouchSessionLock() { return WriteLockFile(GetCurrentProcessId()); }
+static void ReleaseSessionLock() {
+    DWORD pid = 0; __time64_t ts = 0;
+    if (ReadLockFile(pid, ts) && pid == GetCurrentProcessId())
+        DeleteFileW(SessionLockPath().c_str());
+}
+// 返回 true = 锁到手可以干活；false = 其它会话运行中，outErr 带报错
+// fail-open 哲学：锁文件损坏/删不掉/共享冲突一律放行，锁自身绝不能阻塞工具
+static bool AcquireSessionLock(std::wstring& outErr) {
+    std::wstring lockPath = SessionLockPath();
+    for (int attempt = 0; attempt < 4; attempt++) {
+        DWORD pid = 0; __time64_t lastTs = 0;
+        if (ReadLockFile(pid, lastTs)) {
+            __time64_t now = time(NULL);
+            bool fresh = (now - lastTs) < SESSION_TTL_SEC;
+            bool ownerAlive = (pid != GetCurrentProcessId() && ProcIsEasyGUI(pid));
+            if (fresh && ownerAlive) {
+                wchar_t msg[512];
+                _snwprintf(msg, 511,
+                    L"[ERROR] 另一个 EasyGUI 会话正在运行（PID %lu，空闲 %lld 秒）\r\n"
+                    L"多个 agent 同时操控会抢夺窗口与焦点。等对方会话结束再试，\r\n"
+                    L"或运行 easygui unlock 强制解除（对方进行中的操作可能被打断）。\r\n"
+                    L"锁空闲超过 %ld 秒会自动过期，僵尸会话不会永久占用。\r\n",
+                    (unsigned long)pid, (long long)(now - lastTs), SESSION_TTL_SEC);
+                outErr = msg;
+                return false;
+            }
+            // 过期 / 死进程 / 是自己 → 接管（覆盖写入）
+            WriteLockFile(GetCurrentProcessId());
+            return true; // 写失败也放行（fail-open）
+        }
+        // 读不到：文件不存在，或内容损坏
+        HANDLE f = CreateFileW(lockPath.c_str(), GENERIC_WRITE,
+                               FILE_SHARE_READ, NULL, CREATE_NEW, 0, NULL);
+        if (f != INVALID_HANDLE_VALUE) {
+            char buf[64];
+            int n = snprintf(buf, 64, "%lu %lld", (unsigned long)GetCurrentProcessId(), (__int64)time(NULL));
+            DWORD wr = 0;
+            WriteFile(f, buf, (DWORD)n, &wr, NULL);
+            CloseHandle(f);
+            return true;
+        }
+        DWORD e = GetLastError();
+        if (e == ERROR_FILE_EXISTS) {
+            // 文件在但读不出 → 损坏：删除重建；删不掉则放行（绝不阻塞工具）
+            if (attempt < 2) { DeleteFileW(lockPath.c_str()); Sleep(30); continue; }
+            return true;
+        }
+        return true; // 共享冲突等其它错误 → 放行
+    }
+    outErr = L"[ERROR] 会话锁竞争失败（多个会话同时启动），请重试\r\n";
+    return false;
+}
+
+// 初次唤起引擎时返回 agent 须知（bin\easygui-agent.md）
+// 打印频率：每次工具生命周期只打一次（标记文件记录），easygui stop 关闭工具时删标记，下次启动重新打
+static std::wstring AgentIntroFlagPath() {
+    wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
+    wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
+    return std::wstring(dir) + L"\\agent_intro.flag";
+}
+static void ClearAgentIntroFlag() {
+    DeleteFileW(AgentIntroFlagPath().c_str());
+}
+static void PrintAgentIntro() {
+    std::wstring flag = AgentIntroFlagPath();
+    if (GetFileAttributesW(flag.c_str()) != INVALID_FILE_ATTRIBUTES) return; // 本次生命周期已打印过
+    wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
+    wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
+    wchar_t path[MAX_PATH]; _snwprintf(path, MAX_PATH - 1, L"%s\\easygui-agent.md", dir);
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return;
+    DWORD sz = GetFileSize(f, NULL);
+    if (sz == INVALID_FILE_SIZE || sz == 0) { CloseHandle(f); return; }
+    std::vector<char> buf(sz);
+    DWORD rd = 0;
+    if (ReadFile(f, buf.data(), sz, &rd, NULL) && rd) {
+        const char* p = buf.data();
+        DWORD n = rd;
+        if (n >= 3 && (BYTE)p[0] == 0xEF && (BYTE)p[1] == 0xBB && (BYTE)p[2] == 0xBF) { p += 3; n -= 3; } // 去 BOM
+        PrintW(L"\r\n========== EasyGUI Agent 须知（工具启动后首次返回）==========\r\n");
+        PrintUtf8(std::string(p, n));
+        PrintW(L"======================================================\r\n\r\n");
+        // 写标记（stop 时删除，下次启动重新打印）
+        HANDLE ff = CreateFileW(flag.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        if (ff != INVALID_HANDLE_VALUE) CloseHandle(ff);
+    }
+    CloseHandle(f);
+}
+
+static bool TrySendOnce(const EgRequest& req, std::string& resp, bool& ok,
+                        int maxAttempts, DWORD delayMs) {
+    // 多次重试，容忍引擎处理间隙的管道重建竞态
+    for (int attempt = 0; attempt < maxAttempts; attempt++) {
+        HANDLE pipe = CreateFileW(EG_PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+        if (pipe == INVALID_HANDLE_VALUE) {
+            DWORD e = GetLastError();
+            if (e == ERROR_PIPE_BUSY) { WaitNamedPipeW(EG_PIPE_NAME, 3000); continue; }
+            Sleep(delayMs);
+            continue;
+        }
+        DWORD wr = 0;
+        if (!WriteFile(pipe, &req, sizeof(req), &wr, NULL)) { CloseHandle(pipe); return false; }
+        EgRespHdr hdr{};
+        DWORD rd = 0;
+        if (!ReadFile(pipe, &hdr, sizeof(hdr), &rd, NULL) || hdr.magic != EG_RSP_MAGIC) { CloseHandle(pipe); return false; }
+        resp.resize(hdr.len);
+        if (hdr.len && !ReadFile(pipe, &resp[0], hdr.len, &rd, NULL)) { CloseHandle(pipe); return false; }
+        ok = hdr.ok != 0;
+        CloseHandle(pipe);
+        return true;
+    }
+    return false;
+}
+
+static bool SendRequest(const EgRequest& req, std::string& resp, bool& ok) {
+    if (TrySendOnce(req, resp, ok, 8, 150)) return true;
+    // 引擎不可达：自动以当前用户拉起（无 UAC）后重试一轮
+    if (!g_autoSpawnEngine) return false;
+    g_autoSpawnEngine = false;
+    if (!SpawnEngine()) return false;
+    return TrySendOnce(req, resp, ok, 30, 300); // 引擎初始化（COM/UIA）需时，最多等 ~9s
+}
+
+// ---------------- CDP 本地直调（浏览器属用户会话，不走 SYSTEM 服务网络） ----------------
+typedef int (__cdecl *CdpFn2)(const char*, const char*, char*, int);
+static bool CdpLocal(const char* fnName, const char* a, const char* b, std::string& out) {
+    wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
+    wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
+    wchar_t dll[MAX_PATH]; _snwprintf(dll, MAX_PATH - 1, L"%s\\easygui_core.dll", dir);
+    HMODULE core = LoadLibraryW(dll);
+    if (!core) { PrintW(L"[ERROR] 无法加载 easygui_core.dll\r\n"); return false; }
+    CdpFn2 f = (CdpFn2)GetProcAddress(core, fnName);
+    if (!f) { PrintW(L"[ERROR] 未找到 CDP 导出函数\r\n"); FreeLibrary(core); return false; }
+    char buf[65536] = "";
+    int ok = f(a, b, buf, sizeof(buf));
+    out = buf;
+    FreeLibrary(core);
+    return ok != 0;
+}
+
+static bool SendSimple(const char* cmd, const char* arg1, const char* arg2,
+                       long x = 0, long y = 0, long a = 0, long b = 0, bool mouse = false,
+                       const std::string& path = "~", std::string* out = nullptr, bool* ok = nullptr,
+                       bool json = false) {
+    EgRequest req{};
+    req.magic = EG_REQ_MAGIC;
+    req.mouse = mouse ? 1 : 0;
+    req.json = json ? 1 : 0;
+    strncpy(req.cmd, cmd, sizeof(req.cmd) - 1);
+    strncpy(req.path, path.c_str(), sizeof(req.path) - 1);
+    if (arg1) strncpy(req.arg1, arg1, sizeof(req.arg1) - 1);
+    if (arg2) strncpy(req.arg2, arg2, sizeof(req.arg2) - 1);
+    req.x = x; req.y = y; req.a = a; req.b = b;
+    std::string resp; bool rok = false;
+    if (!SendRequest(req, resp, rok)) {
+        PrintW(L"[ERROR] 无法连接 EasyGUI 引擎（自动拉起失败）\r\n");
+        PrintW(L"提示: 运行 `easygui install` 配置登录自启，或手动运行 easygui_engine.exe --console 调试\r\n");
+        return false;
+    }
+    PrintUtf8(resp);
+    if (out) *out = resp;
+    if (ok) *ok = rok;
+    return rok;
+}
+
+// ---------------- PATH 管理 ----------------
+static void AddDirToUserPath() {
+    wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
+    wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
+    HKEY key;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Environment", 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &key) != ERROR_SUCCESS) return;
+    wchar_t val[4096] = L""; DWORD size = sizeof(val), type = 0;
+    RegQueryValueExW(key, L"Path", NULL, &type, (BYTE*)val, &size);
+    std::wstring cur = val;
+    // 已包含则跳过
+    if (cur.find(dir) != std::wstring::npos) { RegCloseKey(key); return; }
+    std::wstring nv = cur.empty() ? dir : (cur.back() == L';' ? cur + dir : cur + L";" + dir);
+    RegSetValueExW(key, L"Path", 0, REG_EXPAND_SZ, (const BYTE*)nv.c_str(), (DWORD)((nv.size() + 1) * sizeof(wchar_t)));
+    RegCloseKey(key);
+    // 广播环境变量变更，使新开的 cmd/PowerShell 立即可用
+    DWORD_PTR res = 0;
+    SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM)L"Environment", SMTO_ABORTIFHUNG, 2000, &res);
+    PrintW(L"[OK] 已将 EasyGUI 目录加入用户 PATH 环境变量（新开终端生效）\r\n");
+}
+static void RemoveDirFromUserPath() {
+    wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
+    wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
+    HKEY key;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Environment", 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &key) != ERROR_SUCCESS) return;
+    wchar_t val[4096] = L""; DWORD size = sizeof(val), type = 0;
+    RegQueryValueExW(key, L"Path", NULL, &type, (BYTE*)val, &size);
+    std::wstring cur = val;
+    size_t pos = cur.find(std::wstring(L";") + dir);
+    if (pos == std::wstring::npos) {
+        if (cur.compare(0, wcslen(dir), dir) == 0) pos = 0, cur.erase(0, wcslen(dir) + (cur.size() > wcslen(dir) ? 1 : 0));
+        RegCloseKey(key); return;
+    }
+    cur.erase(pos, wcslen(dir) + 1);
+    RegSetValueExW(key, L"Path", 0, REG_EXPAND_SZ, (const BYTE*)cur.c_str(), (DWORD)((cur.size() + 1) * sizeof(wchar_t)));
+    RegCloseKey(key);
+    DWORD_PTR res = 0;
+    SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM)L"Environment", SMTO_ABORTIFHUNG, 2000, &res);
+    PrintW(L"[OK] 已从用户 PATH 移除 EasyGUI 目录\r\n");
+}
+
+// ---------------- 顶层管理命令 ----------------
+static void ShowHelp() {
+    PrintW(
+        L"EasyGUI-cli — 把 GUI 转成 CLI，供 agent 通过 cmd/PowerShell 操控界面\r\n"
+        L"\r\n"
+        L"用法: easygui [命令]   （不带命令进入交互 Shell，提示符 easygui ~/路径>）\r\n"
+        L"\r\n"
+        L"命令列表:\r\n"
+        L"  list windows                     列出所有已打开窗口\r\n"
+        L"  activate \"窗口或元素名\"           切换操作目标（类似 cd），activate ~ 切回桌面根\r\n"
+        L"  bringtofront \"窗口名\"             把窗口移到最前\r\n"
+        L"  snapshot [\"窗口名\"]               截屏窗口，输出 PNG 路径\r\n"
+        L"  list element                     列出当前上下文的全部子元素\r\n"
+        L"  click [left|right] [\"元素名\"]     点击元素（默认 UIA Invoke，无光标）\r\n"
+        L"  drag \"元素或窗口名\" to (x,y)      将元素拖动到屏幕坐标\r\n"
+        L"  gettext [\"元素名\"] [from N%] [to M%]   获取文本片段\r\n"
+        L"  list image                       列出窗口内所有图像\r\n"
+        L"  getimage \"图像名\"                查看图像，输出 PNG 路径\r\n"
+        L"  send \"文字\" wait(秒) \"文字2\"      键盘输入到会话激活窗口（不随真人切窗改变）\r\n"
+        L"      引号内支持: [Ctrl] [Alt] [Win] [Shift]（按下保持）[Enter] [Tab] [Esc] [Del]\r\n"
+        L"        [BS] [Up/Down/Left/Right] [F1]-[F12]、\\n 换行、\\t Tab\r\n"
+        L"      例: send \"[Win]\" wait(0.1) \"r\"   send \"TASKKILL /F /IM a.exe\\n\"\r\n"
+        L"  wait(秒)                          独立等待，如 wait(2)\r\n"
+        L"  waitfor \"名\" [秒]                 轮询等待窗口/元素出现（默认 10s，找到输出路径）\r\n"
+        L"  find \"名\"                        跨全部顶层窗口深搜元素，输出 \"窗口/路径 | 类型 | rect\"\r\n"
+        L"  winmove \"窗口名\" (x,y)            移动窗口（也支持 x y 两参数写法）\r\n"
+        L"  winresize \"窗口名\" (w,h)          调整窗口大小\r\n"
+        L"  winmin \"窗口名\" / winrestore \"窗口名\"   最小化 / 还原窗口\r\n"
+        L"  setvalue \"元素名\" \"内容\"          直接写入元素文本（UIA ValuePattern，无需键盘焦点）\r\n"
+        L"  命令尾部加 --json                 windows/children/tree 输出 JSON 结构\r\n"
+        L"\r\n"
+        L"  mouse 前缀: 任意交互命令前加 mouse 使用真实光标（0.5s 先加速后减速平滑移动）\r\n"
+        L"    例: mouse click left \"确定\"   mouse drag \"图标\" to (800,600)\r\n"
+        L"\r\n"
+        L"管理命令:\r\n"
+        L"  install / uninstall / status / help\r\n"
+        L"  stop                               关闭引擎（绿光晕与虚拟光标随之消失）\r\n"
+        L"  unlock                             强制解除会话锁（逃生通道）\r\n"
+        L"  telluser \"markdown\"               在消息窗口向用户展示信息（# 标题 / - 列表 / **加粗** / `代码`，\\n 换行）\r\n"
+        L"\r\n"
+        L"会话锁: 同一时刻只允许一个会话操控（防多 agent 抢夺）；命令执行期间持锁，\r\n"
+        L"  撞锁返回报错；锁空闲 180s 自动过期，stop/unlock 立即释放。\r\n"
+        L"\r\n"
+        L"支持 QT/WIN32/WPF/Electron 等一切暴露 UIA 的框架。默认无光标操作。\r\n");
+}
+static int CmdStatus() {
+    // 登录自启配置（HKCU Run 键）
+    bool autoStart = false;
+    HKEY key;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                      0, KEY_QUERY_VALUE, &key) == ERROR_SUCCESS) {
+        DWORD type = 0, size = 0;
+        autoStart = (RegQueryValueExW(key, L"EasyGUIEngine", NULL, &type, NULL, &size) == ERROR_SUCCESS);
+        RegCloseKey(key);
+    }
+    PrintW(autoStart ? L"自启动: 已配置 (HKCU Run 键)\r\n" : L"自启动: 未配置 (easygui install 可配置)\r\n");
+    // 旧版 SYSTEM 服务残留检查
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SERVICE_QUERY_STATUS);
+    if (scm) {
+        SC_HANDLE svc = OpenServiceW(scm, L"EasyGUISvc", SERVICE_QUERY_STATUS);
+        if (svc) {
+            SERVICE_STATUS st{};
+            QueryServiceStatus(svc, &st);
+            const wchar_t* s = (st.dwCurrentState == SERVICE_RUNNING) ? L"运行中" : L"已停止";
+            PrintW((std::wstring(L"旧 SYSTEM 服务: 仍存在 (") + s + L"，建议以管理员运行 sc delete EasyGUISvc)\r\n").c_str());
+            CloseServiceHandle(svc);
+        }
+        else PrintW(L"旧 SYSTEM 服务: 无\r\n");
+        CloseServiceHandle(scm);
+    }
+    // 引擎探测（status 只探测，不自动拉起）
+    g_autoSpawnEngine = false;
+    std::string resp; bool ok = false;
+    EgRequest req{}; req.magic = EG_REQ_MAGIC; strncpy(req.cmd, "ping", 8); strncpy(req.path, "~", 8);
+    if (SendRequest(req, resp, ok)) {
+        wchar_t line[256];
+        MultiByteToWideChar(CP_UTF8, 0, resp.c_str(), -1, line, 255);
+        PrintW((std::wstring(L"引擎: 在线 (") + line + L")\r\n").c_str());
+        return 0;
+    }
+    PrintW(L"引擎: 离线\r\n");
+    return 1;
+}
+
+// ---------------- 命令解析 + 执行 ----------------
+struct ParsedCmd {
+    bool valid = false;
+    bool mouse = false;
+    bool json = false;
+    char cmd[24] = "";
+    std::string arg1, arg2;
+    long x = 0, y = 0, a = 0, b = 0;
+};
+
+static bool ExecuteParsed(const ParsedCmd& p, const std::string& path) {
+    if (!SendSimple(p.cmd, p.arg1.c_str(), p.arg2.c_str(), p.x, p.y, p.a, p.b, p.mouse, path,
+                    nullptr, nullptr, p.json))
+        return false;
+    return true;
+}
+
+// ---------------- 引擎停止（优先管道优雅退出：绿光/光标渐隐；失败 taskkill 兜底） ----------------
+static int DoStop() {
+    // stop 哨兵：pending 的 --watch 守护在拉起引擎前检查此标记，存在则放弃拉起
+    // （否则 stop 若落在 restart 守护等待窗口内，引擎会被守护复活——僵尸复活漏洞）
+    {
+        wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
+        wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
+        wchar_t flag[MAX_PATH]; _snwprintf(flag, MAX_PATH - 1, L"%s\\stop.flag", dir);
+        HANDLE f = CreateFileW(flag, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    }
+    EgRequest req{};
+    req.magic = EG_REQ_MAGIC;
+    strncpy(req.cmd, EG_CMD_STOP, sizeof(req.cmd) - 1);
+    strncpy(req.path, "~", sizeof(req.path) - 1);
+    std::string resp; bool ok = false;
+    if (TrySendOnce(req, resp, ok, 3, 150)) {  // 不自动拉起（status 同款只探测）
+        PrintUtf8(resp);
+        ClearAgentIntroFlag(); // 工具关闭：清除须知标记，下次启动重新打印
+        DeleteFileW(SessionLockPath().c_str()); // 工具关闭：释放会话锁
+        return 0;
+    }
+    int killed = 0;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W pe{};
+        pe.dwSize = sizeof(pe);
+        if (Process32FirstW(snap, &pe)) {
+            do {
+                if (_wcsicmp(pe.szExeFile, L"easygui_engine.exe") == 0) {
+                    HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pe.th32ProcessID);
+                    if (h) { TerminateProcess(h, 0); CloseHandle(h); killed++; }
+                }
+            } while (Process32NextW(snap, &pe));
+        }
+        CloseHandle(snap);
+    }
+    if (killed) PrintW(L"[OK] 引擎已关闭（绿光晕与虚拟光标已消失）\r\n");
+    else PrintW(L"[INFO] 引擎未在运行\r\n");
+    ClearAgentIntroFlag(); // 工具关闭：清除须知标记
+    DeleteFileW(SessionLockPath().c_str()); // 工具关闭：释放会话锁
+    return 0;
+}
+
+static bool ParseAndRun(const std::wstring& line, const std::string& path, std::string* activateName = nullptr) {
+    std::vector<std::wstring> toks = Tokenize(line);
+    if (toks.empty()) return true;
+    // --json 全局开关：从 token 中剥离（避免被当作命令参数）
+    bool jsonFlag = false;
+    for (size_t k = 0; k < toks.size();) {
+        if (LowerW(toks[k]) == L"--json") { jsonFlag = true; toks.erase(toks.begin() + k); }
+        else k++;
+    }
+    size_t i = 0;
+    ParsedCmd p;
+    p.json = jsonFlag;
+    if (LowerW(toks[0]) == L"mouse" && toks.size() > 1) { p.mouse = true; i = 1; }
+    if (i >= toks.size()) return true;
+    std::wstring c0 = LowerW(toks[i]);
+    auto next = [&]() -> std::wstring { return (i + 1 < toks.size()) ? toks[++i] : L""; };
+
+    if (c0 == L"help" || c0 == L"?") { ShowHelp(); return true; }
+    if (c0 == L"list") {
+        std::wstring what = next();
+        std::wstring w = LowerW(what);
+        if (w == L"windows" || w == L"window") strncpy(p.cmd, EG_CMD_WINDOWS, 23);
+        else if (w == L"element" || w == L"elements") {
+            strncpy(p.cmd, EG_CMD_CHILDREN, 23);
+            std::wstring tgt = JoinTail(toks, i + 1);
+            if (!tgt.empty()) p.arg1 = WtoU(tgt); // list element "窗口名" 单命令直达
+        }
+        else if (w == L"image" || w == L"images") strncpy(p.cmd, EG_CMD_IMAGES, 23);
+        else { PrintW(L"[ERROR] list 的对象: windows / element / image\r\n"); return false; }
+        p.valid = true;
+    }
+    else if (c0 == L"activate" || c0 == L"cd") {
+        std::wstring target = JoinTail(toks, i + 1);
+        if (target.empty() || target == L"~") {
+            if (activateName) *activateName = "~";
+            return true;
+        }
+        std::string name = WtoU(target);
+        if (activateName) { *activateName = name; return true; }  // 预留：调用方自行维护路径
+        bool ok = SendSimple(EG_CMD_ACTIVATE, name.c_str(), NULL, 0, 0, 0, 0, false, path);
+        return ok;
+    }
+    else if (c0 == L"bringtofront") {
+        std::wstring target = JoinTail(toks, i + 1);
+        if (target.empty()) { PrintW(L"[ERROR] 用法: bringtofront \"窗口名\"\r\n"); return false; }
+        p.arg1 = WtoU(target);
+        strncpy(p.cmd, EG_CMD_FRONT, 23);
+        p.valid = true;
+    }
+    else if (c0 == L"waitfor") {
+        // waitfor "名" [秒] —— 轮询等待窗口/元素出现（默认 10s）
+        std::wstring name = next();
+        if (name.empty()) { PrintW(L"[ERROR] 用法: waitfor \"名\" [秒]\r\n"); return false; }
+        long secs = 10;
+        if (i + 1 < toks.size()) {
+            wchar_t* e = nullptr;
+            long v = wcstol(toks[i + 1].c_str(), &e, 10);
+            if (e && *e == 0 && v > 0) { secs = v; i++; }
+        }
+        p.arg1 = WtoU(name);
+        p.a = secs * 1000;
+        strncpy(p.cmd, EG_CMD_WAITFOR, 23);
+        p.valid = true;
+    }
+    else if (c0 == L"find") {
+        // find "名" —— 跨全部顶层窗口深搜元素（多 token 空格分隔 = AND 匹配）
+        std::wstring name = JoinTail(toks, i + 1);
+        if (name.empty()) { PrintW(L"[ERROR] 用法: find \"名\"\r\n"); return false; }
+        p.arg1 = WtoU(name);
+        strncpy(p.cmd, EG_CMD_FIND, 23);
+        p.valid = true;
+    }
+    else if (c0 == L"winmove") {
+        // winmove "窗口名" (x,y) 或 winmove "窗口名" x y
+        std::wstring name = next();
+        if (name.empty()) { PrintW(L"[ERROR] 用法: winmove \"窗口名\" (x,y)\r\n"); return false; }
+        long x = 0, y = 0;
+        bool got = false;
+        if (i + 1 < toks.size() && toks[i + 1].find(L'(') != std::wstring::npos) {
+            got = ParseXY(toks[i + 1], x, y); i++;
+        }
+        else if (i + 2 < toks.size()) {
+            x = _wtol(toks[i + 1].c_str()); y = _wtol(toks[i + 2].c_str());
+            got = true; i += 2;
+        }
+        if (!got) { PrintW(L"[ERROR] 用法: winmove \"窗口名\" (x,y)\r\n"); return false; }
+        p.arg1 = WtoU(name);
+        p.x = x; p.y = y;
+        strncpy(p.cmd, EG_CMD_WINMOVE, 23);
+        p.valid = true;
+    }
+    else if (c0 == L"winresize") {
+        // winresize "窗口名" (w,h) 或 winresize "窗口名" w h
+        std::wstring name = next();
+        if (name.empty()) { PrintW(L"[ERROR] 用法: winresize \"窗口名\" (w,h)\r\n"); return false; }
+        long w = 0, hh = 0;
+        bool got = false;
+        if (i + 1 < toks.size() && toks[i + 1].find(L'(') != std::wstring::npos) {
+            got = ParseXY(toks[i + 1], w, hh); i++;
+        }
+        else if (i + 2 < toks.size()) {
+            w = _wtol(toks[i + 1].c_str()); hh = _wtol(toks[i + 2].c_str());
+            got = true; i += 2;
+        }
+        if (!got) { PrintW(L"[ERROR] 用法: winresize \"窗口名\" (w,h)\r\n"); return false; }
+        p.arg1 = WtoU(name);
+        p.a = w; p.b = hh;
+        strncpy(p.cmd, EG_CMD_WINRESIZE, 23);
+        p.valid = true;
+    }
+    else if (c0 == L"winmin") {
+        std::wstring name = JoinTail(toks, i + 1);
+        if (name.empty()) { PrintW(L"[ERROR] 用法: winmin \"窗口名\"\r\n"); return false; }
+        p.arg1 = WtoU(name);
+        strncpy(p.cmd, EG_CMD_WINMIN, 23);
+        p.valid = true;
+    }
+    else if (c0 == L"winrestore") {
+        std::wstring name = JoinTail(toks, i + 1);
+        if (name.empty()) { PrintW(L"[ERROR] 用法: winrestore \"窗口名\"\r\n"); return false; }
+        p.arg1 = WtoU(name);
+        strncpy(p.cmd, EG_CMD_WINRESTORE, 23);
+        p.valid = true;
+    }
+    else if (c0 == L"snapshot") {
+        std::wstring tail = JoinTail(toks, i + 1);
+        bool b64 = (LowerW(tail).find(L"--b64") != std::wstring::npos);
+        if (!b64) {
+            if (!tail.empty()) p.arg1 = WtoU(tail);
+            strncpy(p.cmd, EG_CMD_SNAP, 23);
+            p.valid = true;
+        }
+        else {
+            // snapshot --b64 [窗口名]：截屏后直接输出 base64（agent 即取即用）
+            std::wstring target = tail;
+            size_t pos = LowerW(target).find(L"--b64");
+            if (pos != std::wstring::npos)
+                target = target.substr(0, pos) + target.substr(pos + 5);
+            while (!target.empty() && (target[0] == L' ' || target[0] == L'"')) target.erase(0, 1);
+            while (!target.empty() && (target.back() == L' ' || target.back() == L'"')) target.pop_back();
+            std::string resp; bool ok = false;
+            EgRequest req{}; req.magic = EG_REQ_MAGIC;
+            strncpy(req.cmd, EG_CMD_SNAP, 23);
+            strncpy(req.path, path.c_str(), sizeof(req.path) - 1);
+            if (!target.empty()) {
+                int m = WideCharToMultiByte(CP_UTF8, 0, target.c_str(), -1, NULL, 0, NULL, NULL);
+                std::string u(m, 0); WideCharToMultiByte(CP_UTF8, 0, target.c_str(), -1, &u[0], m, NULL, NULL);
+                if (!u.empty() && u.back() == '\0') u.pop_back();
+                strncpy(req.arg1, u.c_str(), sizeof(req.arg1) - 1);
+            }
+            if (!SendRequest(req, resp, ok)) { PrintW(L"[ERROR] 引擎连接失败\r\n"); return false; }
+            if (!ok) { PrintUtf8(resp); return false; }
+            // resp = PNG 绝对路径 → 读文件 → base64
+            int m2 = MultiByteToWideChar(CP_UTF8, 0, resp.c_str(), (int)resp.size(), NULL, 0);
+            std::wstring wfile(m2, 0);
+            MultiByteToWideChar(CP_UTF8, 0, resp.c_str(), (int)resp.size(), &wfile[0], m2);
+            HANDLE f = CreateFileW(wfile.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+            if (f == INVALID_HANDLE_VALUE) { PrintW(L"[ERROR] 打开截图失败\r\n"); return false; }
+            DWORD sz = GetFileSize(f, NULL);
+            std::vector<BYTE> buf(sz);
+            DWORD rd = 0; ReadFile(f, buf.data(), sz, &rd, NULL); CloseHandle(f);
+            static const char* B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            std::string out;
+            out.reserve((sz + 2) / 3 * 4);
+            for (DWORD k = 0; k < sz; k += 3) {
+                DWORD v = (DWORD)buf[k] << 16 | (k + 1 < sz ? (DWORD)buf[k + 1] << 8 : 0) | (k + 2 < sz ? buf[k + 2] : 0);
+                out += B64[(v >> 18) & 63]; out += B64[(v >> 12) & 63];
+                out += (k + 1 < sz) ? B64[(v >> 6) & 63] : '=';
+                out += (k + 2 < sz) ? B64[v & 63] : '=';
+            }
+            PrintW(L"data:image/png;base64,\r\n");
+            PrintUtf8(out);
+            PrintW(L"\r\n");
+            return true;
+        }
+    }
+    else if (c0 == L"tree") {
+        strncpy(p.cmd, EG_CMD_TREE, 23);
+        std::wstring tgt = JoinTail(toks, i + 1);
+        if (!tgt.empty()) p.arg1 = WtoU(tgt); // tree "窗口名" 单命令直达
+        p.valid = true;
+    }
+    else if (c0 == L"move") {
+        // mouse move to (x,y) —— 悬停移动不点击（滚轮悬停、焦点探测）
+        if (i + 2 < toks.size() && LowerW(toks[i + 1]) == L"to" && toks[i + 2].find(L'(') != std::wstring::npos) {
+            std::wstring coord = toks[i + 2];
+            size_t lp = coord.find(L'('), cp = coord.find(L')'), cm = coord.find(L',');
+            if (lp == std::wstring::npos || cp == std::wstring::npos || cm == std::wstring::npos) {
+                PrintW(L"[ERROR] 用法: mouse move to (x,y)\r\n"); return false;
+            }
+            p.x = _wtol(coord.substr(lp + 1, cm - lp - 1).c_str());
+            p.y = _wtol(coord.substr(cm + 1, cp - cm - 1).c_str());
+            strncpy(p.cmd, EG_CMD_MOVE, 23);
+            p.valid = true;
+        }
+        else { PrintW(L"[ERROR] 用法: mouse move to (x,y)\r\n"); return false; }
+    }
+    else if (c0 == L"scroll") {
+        // scroll ["元素名"] (up|down) [行数]；mouse 前缀支持真实滚轮
+        size_t j = i + 1;
+        std::vector<std::wstring> parts;
+        std::wstring dir;
+        long n = 3;
+        while (j < toks.size()) {
+            if (LowerW(toks[j]) == L"up" || LowerW(toks[j]) == L"down") { dir = LowerW(toks[j]); j++; break; }
+            parts.push_back(toks[j]); j++;
+        }
+        if (dir.empty()) { PrintW(L"[ERROR] 用法: scroll [\"元素名\"] (up|down) [行数]\r\n"); return false; }
+        if (j < toks.size()) { wchar_t* e = nullptr; long v = wcstol(toks[j].c_str(), &e, 10); if (e && *e == 0 && v > 0) n = v; }
+        std::wstring name = JoinTail(parts, 0);
+        if (!name.empty()) p.arg1 = WtoU(name);
+        p.arg2 = WtoU(dir);
+        p.a = n;
+        strncpy(p.cmd, EG_CMD_SCROLL, 23);
+        p.valid = true;
+    }
+    else if (c0 == L"js") {
+        std::wstring code = JoinTail(toks, i + 1);
+        if (code.empty()) { PrintW(L"[ERROR] 用法: js \"javascript 代码\"（会话路径须在浏览器窗口内）\r\n"); return false; }
+        std::string resp; bool ok = false;
+        EgRequest req{}; req.magic = EG_REQ_MAGIC;
+        strncpy(req.cmd, EG_CMD_JS, 23);
+        strncpy(req.path, path.c_str(), sizeof(req.path) - 1);
+        {
+            int m = WideCharToMultiByte(CP_UTF8, 0, code.c_str(), -1, NULL, 0, NULL, NULL);
+            std::string u(m, 0); WideCharToMultiByte(CP_UTF8, 0, code.c_str(), -1, &u[0], m, NULL, NULL);
+            if (!u.empty() && u.back() == '\0') u.pop_back();
+            strncpy(req.extra, u.c_str(), sizeof(req.extra) - 1);
+        }
+        if (!SendRequest(req, resp, ok)) { PrintW(L"[ERROR] 引擎连接失败\r\n"); return false; }
+        PrintUtf8(resp);
+        return ok;
+    }
+    else if (c0 == L"cdp") {
+        // cdp [url匹配子串] "js代码" —— CDP 虚拟执行（不抢前台/无焦点要求）
+        std::vector<std::wstring> rest(toks.begin() + i + 1, toks.end());
+        std::wstring match, code;
+        if (!rest.empty()) {
+            // 最后一段（或唯一段）视为代码；若两段则第一段是 url 匹配
+            // 代码里通常含空格/括号，被 Tokenize 保序；直接拼接判断
+            if (rest.size() >= 2) {
+                match = rest[0];
+                for (size_t k = 1; k < rest.size(); k++) { if (k > 1) code += L" "; code += rest[k]; }
+            }
+            else code = rest[0];
+        }
+        if (code.empty()) { PrintW(L"[ERROR] 用法: cdp [url匹配子串] \"js代码\"\r\n"); return false; }
+        std::string out;
+        bool ok = CdpLocal("EgCdpCall", WtoU(match).c_str(), WtoU(code).c_str(), out);
+        PrintUtf8(out);
+        return ok;
+    }
+    else if (c0 == L"cdpf") {
+        // cdpf "js文件路径" [url匹配子串] —— 大段 JS 从文件注入（无长度限制）
+        std::vector<std::wstring> rest(toks.begin() + i + 1, toks.end());
+        if (rest.empty()) { PrintW(L"[ERROR] 用法: cdpf \"js文件路径\" [url匹配子串]\r\n"); return false; }
+        std::wstring file = rest[0];
+        std::wstring match = JoinTail(rest, 1);
+        std::string out;
+        bool ok = CdpLocal("EgCdpFileCall", WtoU(file).c_str(), WtoU(match).c_str(), out);
+        PrintUtf8(out);
+        return ok;
+    }
+    else if (c0 == L"cdpshot") {
+        // cdpshot "保存路径.png" [url匹配子串] —— CDP 虚拟截图
+        std::vector<std::wstring> rest(toks.begin() + i + 1, toks.end());
+        if (rest.empty()) { PrintW(L"[ERROR] 用法: cdpshot \"保存路径.png\" [url匹配子串]\r\n"); return false; }
+        std::wstring match = JoinTail(rest, 1);
+        std::string out;
+        bool ok = CdpLocal("EgCdpShotCall", WtoU(rest[0]).c_str(), WtoU(match).c_str(), out);
+        PrintUtf8(out);
+        return ok;
+    }
+    else if (c0 == L"click") {
+        // click at (x,y) —— 物理坐标点击（优先）
+        if (i + 2 < toks.size() && LowerW(toks[i + 1]) == L"at" && toks[i + 2].find(L'(') != std::wstring::npos) {
+            std::wstring coord = toks[i + 2];
+            size_t lp = coord.find(L'('), cp = coord.find(L')'), cm = coord.find(L',');
+            if (lp == std::wstring::npos || cp == std::wstring::npos || cm == std::wstring::npos) {
+                PrintW(L"[ERROR] 用法: click at (x,y)\r\n"); return false;
+            }
+            p.x = _wtol(coord.substr(lp + 1, cm - lp - 1).c_str());
+            p.y = _wtol(coord.substr(cm + 1, cp - cm - 1).c_str());
+            strncpy(p.cmd, EG_CMD_CLICKAT, 23);
+            p.valid = true;
+        }
+        else {
+            std::wstring btn = next();
+            if (btn == L"left" || btn == L"right") p.arg2 = (btn == L"left") ? "left" : "right";
+            else { p.arg2 = "left"; i--; } // 未指定按键，回退一格把该 token 计入名称
+            // click [left|right] at (x,y) —— 指定按键的坐标点击
+            if (i + 2 < toks.size() && LowerW(toks[i + 1]) == L"at" && toks[i + 2].find(L'(') != std::wstring::npos) {
+                std::wstring coord = toks[i + 2];
+                size_t lp = coord.find(L'('), cp = coord.find(L')'), cm = coord.find(L',');
+                if (lp == std::wstring::npos || cp == std::wstring::npos || cm == std::wstring::npos) {
+                    PrintW(L"[ERROR] 用法: click [left|right] at (x,y)\r\n"); return false;
+                }
+                p.x = _wtol(coord.substr(lp + 1, cm - lp - 1).c_str());
+                p.y = _wtol(coord.substr(cm + 1, cp - cm - 1).c_str());
+                strncpy(p.cmd, EG_CMD_CLICKAT, 23);
+                if (p.arg2[0] == 'r') p.arg1 = "right"; // 右键标记
+                p.valid = true;
+            }
+            else {
+                std::wstring name = JoinTail(toks, i + 1);
+                if (!name.empty()) p.arg1 = WtoU(name);
+                strncpy(p.cmd, EG_CMD_CLICK, 23);
+                p.valid = true;
+            }
+        }
+    }
+    else if (c0 == L"dragat") {
+        // dragat (x1,y1) to (x2,y2) —— 坐标版拖拽（真实光标）
+        long x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+        if (i + 3 >= toks.size() || LowerW(toks[i + 2]) != L"to") {
+            PrintW(L"[ERROR] 用法: dragat (x1,y1) to (x2,y2)\r\n"); return false;
+        }
+        if (!ParseXY(toks[i + 1], x1, y1)) { PrintW(L"[ERROR] 用法: dragat (x1,y1) to (x2,y2)\r\n"); return false; }
+        if (!ParseXY(toks[i + 3], x2, y2)) { PrintW(L"[ERROR] 用法: dragat (x1,y1) to (x2,y2)\r\n"); return false; }
+        p.x = x1; p.y = y1; p.a = x2; p.b = y2;
+        strncpy(p.cmd, EG_CMD_DRAGAT, 23);
+        p.valid = true;
+    }
+    else if (c0 == L"drag") {
+        // 收集到 "to" 为止的 token 拼接为名称（兼容引号与 PowerShell 吞引号两种形态）
+        std::vector<std::wstring> parts;
+        size_t j = i + 1;
+        while (j < toks.size() && LowerW(toks[j]) != L"to") { parts.push_back(toks[j]); j++; }
+        std::wstring name;
+        for (size_t k = 0; k < parts.size(); k++) {
+            if (k) name += L" ";
+            name += parts[k];
+        }
+        // 坐标容错：(800,600) / 800,600 / 800 600 / "(800" "600)" 等碎片渐进拼接
+        long x = 0, y = 0;
+        bool got = false;
+        std::wstring acc;
+        for (size_t k2 = j + 1; k2 < toks.size() && !got; k2++) {
+            if (!acc.empty()) acc += L" ";
+            acc += toks[k2];
+            got = ParseXY(acc, x, y);
+        }
+        if (name.empty() || !got) {
+            PrintW(L"[ERROR] 用法: drag \"元素或窗口名\" to (x,y)\r\n"); return false;
+        }
+        p.arg1 = WtoU(name);
+        p.x = x; p.y = y;
+        strncpy(p.cmd, EG_CMD_DRAG, 23);
+        p.valid = true;
+    }
+    else if (c0 == L"gettext") {
+        // 容错：支持 at"name" from"N%" to"N%" 紧贴写法与 PowerShell 吞引号后的 atName fromN% toN%
+        size_t k = i + 1;
+        std::wstring first = (k < toks.size()) ? toks[k] : L"";
+        std::wstring firstL = LowerW(first);
+        if (firstL == L"at") { k++; }
+        else if (firstL.rfind(L"at", 0) == 0 && firstL.size() > 2) { toks[k] = first.substr(2); } // 剥离 at 前缀
+        // 名称收集到 "from"/"fromN%" 为止
+        size_t e = k;
+        long pa = 0, pb = 100;
+        bool haveFrom = false;
+        while (e < toks.size()) {
+            std::wstring tl = LowerW(toks[e]);
+            if (tl == L"from" || tl.rfind(L"from", 0) == 0) { haveFrom = true; break; }
+            e++;
+        }
+        std::wstring name;
+        for (size_t m = k; m < e; m++) {
+            if (m > k) name += L" ";
+            name += toks[m];
+        }
+        if (haveFrom) {
+            std::wstring fv = LowerW(toks[e]) == L"from" ? ((e + 1 < toks.size()) ? toks[e + 1] : L"100")
+                                                         : toks[e].substr(4);
+            ParsePercent(fv, pa);
+            size_t tPos = e + (LowerW(toks[e]) == L"from" ? 2 : 1);
+            if (tPos < toks.size()) {
+                std::wstring tv = LowerW(toks[tPos]);
+                if (tv == L"to" || tv.rfind(L"to", 0) == 0) {
+                    std::wstring pv = (tv == L"to") ? ((tPos + 1 < toks.size()) ? toks[tPos + 1] : L"100")
+                                                    : toks[tPos].substr(2);
+                    ParsePercent(pv, pb);
+                }
+            }
+        }
+        p.arg1 = WtoU(name);
+        p.a = pa; p.b = pb;
+        strncpy(p.cmd, EG_CMD_GETTEXT, 23);
+        p.valid = true;
+    }
+    else if (c0 == L"getimage") {
+        std::wstring name = JoinTail(toks, i + 1);
+        if (name.empty()) { PrintW(L"[ERROR] 用法: getimage \"图像名\"\r\n"); return false; }
+        p.arg1 = WtoU(name);
+        strncpy(p.cmd, EG_CMD_GETIMG, 23);
+        p.valid = true;
+    }
+    else if (c0 == L"send") {
+        // send "text" wait(0.5) "text2" —— 序列编码为 \x01T<text> / \x01W<sec>
+        std::string seq;
+        std::wstring accText;
+        auto flushText = [&]() {
+            if (!accText.empty()) { seq += "\x01T" + WtoU(accText); accText.clear(); }
+        };
+        for (size_t k = i + 1; k < toks.size(); k++) {
+            std::wstring t = toks[k];
+            std::wstring tl = LowerW(t);
+            if (tl.rfind(L"wait(", 0) == 0 && tl.size() > 6 && tl.back() == L')') {
+                flushText();
+                seq += "\x01W" + WtoU(t.substr(5, t.size() - 6));
+            }
+            else if (tl == L"wait" && k + 1 < toks.size()) {
+                flushText();
+                seq += "\x01W" + WtoU(toks[++k]);
+            }
+            else {
+                if (!accText.empty()) accText += L" ";
+                accText += t;
+            }
+        }
+        flushText();
+        if (seq.empty()) { PrintW(L"[ERROR] 用法: send \"文字\" wait(秒) \"第二段文字\"（引号内支持 [Ctrl]/[Win]/[Alt]/[Shift]/[Enter]/\\n）\r\n"); return false; }
+        if (seq.size() > sizeof(((EgRequest*)0)->extra) - 1) { PrintW(L"[ERROR] send 序列过长\r\n"); return false; }
+        // 序列写入 extra 字段直接发送（超出 arg1/arg2 容量）
+        EgRequest req{};
+        req.magic = EG_REQ_MAGIC;
+        strncpy(req.cmd, EG_CMD_SEND, sizeof(req.cmd) - 1);
+        strncpy(req.path, path.c_str(), sizeof(req.path) - 1);
+        strncpy(req.extra, seq.c_str(), sizeof(req.extra) - 1);
+        std::string resp; bool rok = false;
+        if (!SendRequest(req, resp, rok)) { PrintW(L"[ERROR] 无法连接 EasyGUI 引擎\r\n"); return false; }
+        PrintUtf8(resp);
+        return rok;
+    }
+    else if (c0 == L"sendpost") {
+        // sendpost "text" wait(0.5) "text2" —— PostMessage 直投键盘焦点 HWND（绕过 TSF/SendInput）
+        // 适用：Chromium DevTools 控制台提示符、网页编辑器（MathQuill 等）SendInput 字符失效场景
+        std::string seq;
+        std::wstring accText;
+        auto flushText2 = [&]() {
+            if (!accText.empty()) { seq += "\x01T" + WtoU(accText); accText.clear(); }
+        };
+        for (size_t k = i + 1; k < toks.size(); k++) {
+            std::wstring t = toks[k];
+            std::wstring tl = LowerW(t);
+            if (tl.rfind(L"wait(", 0) == 0 && tl.size() > 6 && tl.back() == L')') {
+                flushText2();
+                seq += "\x01W" + WtoU(t.substr(5, t.size() - 6));
+            }
+            else if (tl == L"wait" && k + 1 < toks.size()) {
+                flushText2();
+                seq += "\x01W" + WtoU(toks[++k]);
+            }
+            else {
+                if (!accText.empty()) accText += L" ";
+                accText += t;
+            }
+        }
+        flushText2();
+        if (seq.empty()) { PrintW(L"[ERROR] 用法: sendpost \"文字\"（支持 [Enter]/[Tab]/[BS]/[Esc]/\\n，不支持 [Ctrl] 修饰组合）\r\n"); return false; }
+        if (seq.size() > sizeof(((EgRequest*)0)->extra) - 1) { PrintW(L"[ERROR] sendpost 序列过长\r\n"); return false; }
+        EgRequest req{};
+        req.magic = EG_REQ_MAGIC;
+        strncpy(req.cmd, EG_CMD_SENDPOST, sizeof(req.cmd) - 1);
+        strncpy(req.path, path.c_str(), sizeof(req.path) - 1);
+        strncpy(req.extra, seq.c_str(), sizeof(req.extra) - 1);
+        std::string resp; bool rok = false;
+        if (!SendRequest(req, resp, rok)) { PrintW(L"[ERROR] 无法连接 EasyGUI 引擎\r\n"); return false; }
+        PrintUtf8(resp);
+        return rok;
+    }
+    else if (c0 == L"wait" || LowerW(toks[i]).rfind(L"wait(", 0) == 0) {
+        // 独立 wait 命令：wait(2) 或 wait 2 —— CLI 本地等待
+        std::wstring num;
+        std::wstring t = toks[i];
+        std::wstring tl = LowerW(t);
+        if (tl.rfind(L"wait(", 0) == 0 && tl.size() > 6 && tl.back() == L')') {
+            num = t.substr(5, t.size() - 6); // wait(3)
+        }
+        else if (i + 1 < toks.size()) {
+            num = toks[i + 1];               // wait 3
+        }
+        wchar_t* end = NULL;
+        double sec = wcstod(num.c_str(), &end);
+        if (sec <= 0) { PrintW(L"[ERROR] 用法: wait(2) 或 wait 2\r\n"); return false; }
+        wchar_t msg[64];
+        _snwprintf(msg, 63, L"[OK] waited %.1fs\r\n", sec);
+        PrintW(msg);
+        Sleep((DWORD)(sec * 1000));
+        return true;
+    }
+    else if (c0 == L"clip") {
+        // clip "文本" —— 设置剪贴板（\n→换行 \t→Tab 转义），配合 send "[Ctrl] v" 粘贴（绕过 IME）
+        std::wstring text = JoinTail(toks, i + 1);
+        std::wstring decoded;
+        for (size_t k = 0; k < text.size(); k++) {
+            if (text[k] == L'\\' && k + 1 < text.size()) {
+                wchar_t e = text[k + 1];
+                if (e == L'n') { decoded += L'\n'; k++; continue; }
+                if (e == L't') { decoded += L'\t'; k++; continue; }
+                if (e == L'\\') { decoded += L'\\'; k++; continue; }
+            }
+            decoded += text[k];
+        }
+        if (text.empty()) {
+            // clip（无参数）—— 读取剪贴板文本（配合 Ctrl+A/Ctrl+C 读取 MathQuill 表达式 LaTeX）
+            if (!OpenClipboard(NULL)) { PrintW(L"[ERROR] 打开剪贴板失败\r\n"); return false; }
+            HANDLE hd = GetClipboardData(CF_UNICODETEXT);
+            if (hd) {
+                wchar_t* pw = (wchar_t*)GlobalLock(hd);
+                if (pw) { PrintW(std::wstring(L"[CLIP] ") + pw); GlobalUnlock(hd); }
+                else PrintW(L"[CLIP] (empty)");
+            }
+            else PrintW(L"[CLIP] (no text)");
+            CloseClipboard();
+            return true;
+        }
+        if (decoded.empty()) { PrintW(L"[ERROR] 用法: clip \"文本\"（无参数=读取剪贴板）\r\n"); return false; }
+        if (!OpenClipboard(NULL)) { PrintW(L"[ERROR] 打开剪贴板失败\r\n"); return false; }
+        EmptyClipboard();
+        HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, (decoded.size() + 1) * sizeof(wchar_t));
+        if (!h) { CloseClipboard(); PrintW(L"[ERROR] 内存分配失败\r\n"); return false; }
+        memcpy(GlobalLock(h), decoded.c_str(), (decoded.size() + 1) * sizeof(wchar_t));
+        GlobalUnlock(h);
+        if (!SetClipboardData(CF_UNICODETEXT, h)) {
+            GlobalFree(h); CloseClipboard(); PrintW(L"[ERROR] 写入剪贴板失败\r\n"); return false;
+        }
+        CloseClipboard();
+        wchar_t msg[64];
+        _snwprintf(msg, 63, L"[OK] clipboard set (%d chars)\r\n", (int)decoded.size());
+        PrintW(msg);
+        return true;
+    }
+    else if (c0 == L"setvalue" || c0 == L"setval") {
+        // setvalue "元素名" "内容"（无引号容错：首个 token 为名称，其余拼接为内容）
+        std::wstring name = next();
+        std::wstring value = JoinTail(toks, i + 1);
+        if (name.empty() || value.empty()) { PrintW(L"[ERROR] 用法: setvalue \"元素名\" \"内容\"\r\n"); return false; }
+        p.arg1 = WtoU(name);
+        p.arg2 = WtoU(value);
+        strncpy(p.cmd, EG_CMD_SETVAL, 23);
+        p.valid = true;
+    }
+    else if (c0 == L"telluser") {
+        // telluser "markdown文本" —— 在屏幕右下角消息窗口向用户展示信息（\n 换行，\t Tab）
+        std::wstring text = JoinTail(toks, i + 1);
+        std::wstring decoded;
+        for (size_t k = 0; k < text.size(); k++) {
+            if (text[k] == L'\\' && k + 1 < text.size()) {
+                wchar_t e = text[k + 1];
+                if (e == L'n') { decoded += L'\n'; k++; continue; }
+                if (e == L't') { decoded += L'\t'; k++; continue; }
+                if (e == L'\\') { decoded += L'\\'; k++; continue; }
+            }
+            decoded += text[k];
+        }
+        if (decoded.empty()) { PrintW(L"[ERROR] 用法: telluser \"markdown文本\"（支持 # 标题 / - 列表 / **加粗** / `代码`，\\n 换行）\r\n"); return false; }
+        if (decoded.size() > sizeof(((EgRequest*)0)->extra) - 1) { PrintW(L"[ERROR] 消息过长（上限约 4000 字符）\r\n"); return false; }
+        EgRequest req{};
+        req.magic = EG_REQ_MAGIC;
+        strncpy(req.cmd, EG_CMD_TELLUSER, sizeof(req.cmd) - 1);
+        strncpy(req.path, "~", sizeof(req.path) - 1);
+        std::string u = WtoU(decoded);
+        strncpy(req.extra, u.c_str(), sizeof(req.extra) - 1);
+        std::string resp; bool rok = false;
+        if (!SendRequest(req, resp, rok)) { PrintW(L"[ERROR] 无法连接 EasyGUI 引擎\r\n"); return false; }
+        PrintUtf8(resp);
+        return rok;
+    }
+    else if (c0 == L"stop" || c0 == L"shutdown" || c0 == L"off") {
+        // 关闭引擎进程：绿光晕/虚拟光标/消息窗随进程退出消失
+        DoStop();
+        return true;
+    }
+    else if (c0 == L"unlock") {
+        // 强制解除会话锁（逃生通道）
+        DeleteFileW(SessionLockPath().c_str());
+        PrintW(L"[OK] 会话锁已解除\r\n");
+        return true;
+    }
+    else if (c0 == L"restart") {
+        strncpy(p.cmd, EG_CMD_RESTART, 23);
+        p.valid = true;
+    }
+    else {
+        PrintW((std::wstring(L"[ERROR] 未知命令: ") + toks[i] + L"（输入 help 查看帮助）\r\n").c_str());
+        return false;
+    }
+
+    if (p.valid) return ExecuteParsed(p, path);
+    return false;
+}
+
+// ---------------- 交互 Shell ----------------
+static int Repl() {
+    std::vector<std::wstring> segments; // 当前路径段，空 = ~
+    for (;;) {
+        std::wstring prompt = L"easygui ~/";
+        for (size_t k = 0; k < segments.size(); k++) {
+            prompt += segments[k];
+            if (k + 1 < segments.size()) prompt += L"/";
+        }
+        if (segments.empty()) prompt = L"easygui ~> ";
+        else prompt += L"> ";
+        PrintW(prompt);
+        std::wstring line = ReadLine();
+        if (line == L"\x0001EXIT_EOF") break; // stdin EOF
+        if (line.empty()) continue;
+        TouchSessionLock(); // 持锁心跳：刷新最后活跃时间（防长会话被 TTL 过期抢走）
+        std::vector<std::wstring> toks = Tokenize(line);
+        if (toks.empty()) continue;
+        std::wstring c0 = LowerW(toks[0]);
+        if (c0 == L"exit" || c0 == L"quit" || c0 == L"q") break;
+        if (c0 == L"activate" || c0 == L"cd") {
+            std::wstring target = JoinTail(toks, 1);
+            if (target.empty() || target == L"~") {
+                segments.clear();
+                PrintW(L"[OK] 已切回桌面根 (explorer.exe)\r\n");
+                continue;
+            }
+            // 组合完整新路径并让引擎验证
+            std::string curPath = "~";
+            for (auto& s : segments) {
+                int m = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), -1, NULL, 0, NULL, NULL);
+                std::string u(m, 0); WideCharToMultiByte(CP_UTF8, 0, s.c_str(), -1, &u[0], m, NULL, NULL);
+                if (!u.empty() && u.back() == '\0') u.pop_back();
+                curPath += "/" + u;
+            }
+            std::string name;
+            {
+                int m = WideCharToMultiByte(CP_UTF8, 0, target.c_str(), -1, NULL, 0, NULL, NULL);
+                name.resize(m); WideCharToMultiByte(CP_UTF8, 0, target.c_str(), -1, &name[0], m, NULL, NULL);
+                if (!name.empty() && name.back() == '\0') name.pop_back();
+            }
+            std::string resp; bool ok = false;
+            EgRequest req{};
+            req.magic = EG_REQ_MAGIC;
+            strncpy(req.cmd, EG_CMD_ACTIVATE, 23);
+            strncpy(req.path, curPath.c_str(), sizeof(req.path) - 1);
+            strncpy(req.arg1, name.c_str(), sizeof(req.arg1) - 1);
+            if (!SendRequest(req, resp, ok)) { PrintW(L"[ERROR] 引擎连接失败\r\n"); continue; }
+            if (ok) {
+                // 响应第一行是解析到的元素显示名，作为路径段
+                size_t nl = resp.find("\r\n");
+                std::string first = (nl == std::string::npos) ? resp : resp.substr(0, nl);
+                int m = MultiByteToWideChar(CP_UTF8, 0, first.c_str(), (int)first.size(), NULL, 0);
+                std::wstring seg(m, 0);
+                if (m > 0) MultiByteToWideChar(CP_UTF8, 0, first.c_str(), (int)first.size(), &seg[0], m);
+                segments.push_back(seg);
+                PrintUtf8(resp);
+            }
+            else PrintUtf8(resp);
+            continue;
+        }
+        // 其它命令：组装当前路径
+        std::string curPath = "~";
+        for (auto& s : segments) {
+            int m = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), -1, NULL, 0, NULL, NULL);
+            std::string u(m, 0); WideCharToMultiByte(CP_UTF8, 0, s.c_str(), -1, &u[0], m, NULL, NULL);
+            if (!u.empty() && u.back() == '\0') u.pop_back();
+            curPath += "/" + u;
+        }
+        ParseAndRun(line, curPath);
+    }
+    return 0;
+}
+
+// ---------------- main ----------------
+// 会话入口：若引擎不可达，SendRequest 内部会以当前用户自动拉起引擎（无 UAC）
+static bool EnsureEngineAtSessionStart() {
+    EgRequest req{};
+    req.magic = EG_REQ_MAGIC;
+    strncpy(req.cmd, EG_CMD_PING, sizeof(req.cmd) - 1);
+    strncpy(req.path, "~", sizeof(req.path) - 1);
+    std::string resp; bool ok = false;
+    return SendRequest(req, resp, ok);
+}
+
+int wmain(int argc, wchar_t** argv) {
+    // 控制台子系统 + 无控制台父进程（agent 隐藏 shell）时系统会分配新控制台（黑窗）。
+    // stdout 被管道/文件捕获（agent 场景）时自动隐藏控制台窗口；真实终端交互（stdout=控制台）保持可见
+    {
+        HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+        bool interactive = out && out != INVALID_HANDLE_VALUE && GetFileType(out) == FILE_TYPE_CHAR;
+        HWND con = GetConsoleWindow();
+        if (!interactive && con) ShowWindow(con, SW_HIDE);
+    }
+    g_stdoutIsConsole = (GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), (LPDWORD)&g_stdoutIsConsole) != 0);
+    UINT oldCp = GetConsoleOutputCP();
+    SetConsoleOutputCP(CP_UTF8);
+
+    // 特殊模式
+    if (argc >= 2) {
+        std::wstring a1 = LowerW(argv[1]);
+        if (a1 == L"help" || a1 == L"/?" || a1 == L"-h") { ShowHelp(); return 0; }
+        if (a1 == L"status") { return CmdStatus(); }
+        if (a1 == L"stop" || a1 == L"shutdown" || a1 == L"off") { return DoStop(); }
+        if (a1 == L"unlock") {
+            // 强制解除会话锁（逃生通道，永远可用）
+            DeleteFileW(SessionLockPath().c_str());
+            PrintW(L"[OK] 会话锁已解除\r\n");
+            return 0;
+        }
+        if (a1 == L"install") {
+            if (CallCoreExport(L"EgInstallService")) {
+                PrintW(L"[OK] 已配置登录自启（HKCU Run 键）并启动用户态引擎，全程无 UAC\r\n");
+                AddDirToUserPath();
+                return 0;
+            }
+            PrintW(L"[ERROR] 安装失败（找不到 easygui_engine.exe 或写入注册表失败）\r\n");
+            return 1;
+        }
+        if (a1 == L"uninstall") {
+            CallCoreExport(L"EgUninstallService");
+            RemoveDirFromUserPath();
+            ClearAgentIntroFlag();
+            // 旧 SYSTEM 服务残留检查
+            SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SERVICE_QUERY_STATUS);
+            if (scm) {
+                SC_HANDLE svc = OpenServiceW(scm, L"EasyGUISvc", SERVICE_QUERY_STATUS);
+                if (svc) {
+                    PrintW(L"[提示] 旧版 SYSTEM 服务仍存在（无管理员权限无法删除），\r\n请以管理员身份运行: sc delete EasyGUISvc\r\n");
+                    CloseServiceHandle(svc);
+                }
+                CloseServiceHandle(scm);
+            }
+            PrintW(L"[OK] 已卸载（移除登录自启 + 停止用户态引擎）\r\n");
+            return 0;
+        }
+        if (a1 == L"--console") {
+            // 引擎测试模式（当前用户，非 SYSTEM）
+            wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
+            wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
+            wchar_t dll[MAX_PATH]; _snwprintf(dll, MAX_PATH - 1, L"%s\\easygui_core.dll", dir);
+            HMODULE core = LoadLibraryW(dll);
+            if (!core) { PrintW(L"[ERROR] 找不到 easygui_core.dll\r\n"); return 1; }
+            typedef void (*RunFn)();
+            RunFn run = (RunFn)GetProcAddress(core, "EgRunPipeServer");
+            if (!run) return 1;
+            PrintW(L"[INFO] 引擎测试模式运行中（当前用户身份）... Ctrl+C 退出\r\n");
+            run();
+            return 0;
+        }
+        // 单命令模式：本次会话默认 activate ~
+        // 会话锁：另一会话运行中则拒绝（防多 agent 抢夺控制权）
+        std::wstring lockErr;
+        if (!AcquireSessionLock(lockErr)) { PrintW(lockErr); SetConsoleOutputCP(oldCp); return 1; }
+        if (!EnsureEngineAtSessionStart()) {
+            ReleaseSessionLock();
+            PrintW(L"[ERROR] EasyGUI 引擎不可达（自动拉起失败）。运行 `easygui install` 配置登录自启，\r\n或手动运行 easygui_engine.exe --console 调试\r\n");
+            SetConsoleOutputCP(oldCp);
+            return 1;
+        }
+        if (g_engineNewlySpawned) PrintAgentIntro();
+        std::wstring line = argv[1];
+        for (int k = 2; k < argc; k++) { line += L" "; line += argv[k]; }
+        bool ok = ParseAndRun(line, "~");
+        ReleaseSessionLock();
+        SetConsoleOutputCP(oldCp);
+        return ok ? 0 : 1;
+    }
+
+    // 交互 REPL：先拿会话锁（同一时刻只允许一个会话）
+    std::wstring lockErr;
+    if (!AcquireSessionLock(lockErr)) { PrintW(lockErr); SetConsoleOutputCP(oldCp); return 1; }
+    if (!EnsureEngineAtSessionStart()) {
+        ReleaseSessionLock();
+        PrintW(L"[ERROR] EasyGUI 引擎不可达（自动拉起失败）。运行 `easygui install` 配置登录自启，\r\n或手动运行 easygui_engine.exe --console 调试\r\n");
+        SetConsoleOutputCP(oldCp);
+        return 1;
+    }
+    if (g_engineNewlySpawned) PrintAgentIntro();
+    int rc = Repl();
+    ReleaseSessionLock();
+    SetConsoleOutputCP(oldCp);
+    return rc;
+}

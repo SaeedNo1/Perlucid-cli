@@ -1,0 +1,32 @@
+# ---- 构建产物 ----
+bin/*
+!bin/easygui-agent.md
+*.new
+*.zip
+logs/
+.screenshots/
+
+# ---- 运行时状态文件 ----
+session.lock
+agent_intro.flag
+stop.flag
+*.old_*.dll
+
+# ---- 本地个人文件（不入库）----
+*.png
+*.txt
+*.json
+*.js
+query
+stop
+test_cdp.c
+test_cdp2.c
+test_cdp.exe
+test_cdp2.exe
+inject_runner.ps1
+reinstall_integrator.ps1
+restore_steam.ps1
+export_exprs.ps1
+
+# ---- 废弃遗留（SYSTEM 服务已删除）----
+src/svc/
