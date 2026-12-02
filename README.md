@@ -136,22 +136,22 @@ extern "C" __declspec(dllexport) int EgModExec(const wchar_t* macro, int argc, c
 }
 ```
 
-Build and load (`mods/qqmod.cpp` is a working QQNT adapter: open a chat via FindFirst + instant click + title verification, then paste-send with clipboard):
+Build and load (`mods/qq/qqmod.cpp` is a working QQNT adapter: open a chat via FindFirst + instant click + title verification, then paste-send with clipboard):
 
 ```
-g++ -std=c++17 -O2 -municode -shared -o bin\mods\qqmod.dll mods\qqmod.cpp -I src\common
+g++ -std=c++17 -O2 -municode -shared -o bin\mods\qq\qqmod.dll mods\qq\qqmod.cpp -I src\common
 easygui qq chat "contact"          :: dll mod: modname + macro
 easygui qq sendmsg "contact" "hi"  :: verifies the chat title before typing anything
 ```
 
-DLL mods are auto-discovered at engine start; `easygui restart` hot-reloads them. They execute arbitrary code in the engine process — only install mods you trust.
+Each mod lives in its own folder under `mods/` with a README explaining usage (`mods/qq`, `mods/weixin`). DLL mods are auto-discovered at engine start — both `mods/*.dll` and `mods/*/ *.dll`; `easygui restart` hot-reloads them. They execute arbitrary code in the engine process — only install mods you trust.
 
 ### Script mods (.egm, lightweight)
 
-`.egm` is a plain-text macro format — sequences of existing easygui commands with `$param` substitution. Good for packaging action recipes, not for creating new primitives (see `mods/weixin.egm`):
+`.egm` is a plain-text macro format — sequences of existing easygui commands with `$param` substitution. Good for packaging action recipes, not for creating new primitives (see `mods/weixin`):
 
 ```
-easygui loadmod "mods/weixin.egm"  :: validates; detailed line-numbered errors on failure
+easygui loadmod "mods/weixin/weixin.egm"  :: validates; detailed line-numbered errors on failure
 easygui list mods                  :: egm mods + dll mods
 easygui unloadmod "name"
 ```
@@ -174,6 +174,7 @@ Launch the browser with a debug port once (`msedge --remote-debugging-port=9222`
 | `cdptype "文本" ["选择器"] [url匹配]` | type text (clicks into the selector first, then `Input.insertText`; JS fallback for background tabs) |
 | `cdpfind "选择器" [url匹配]` | list matched elements: `tag\|text\|left,top,w,h` (max 20) |
 | `cdptext ["选择器"] [url匹配]` | read `innerText` (whole body if no selector) |
+| `cdptabs` / `cdpactivate "url匹配"` | list all tabs (`url\|title`) / bring a tab to the front |
 
 `url匹配` = substring to pick the tab; omit for the first page. `isTrusted=true` events from the `Input` domain are accepted by sites that ignore synthetic JS events. Note: HTML5 native drag-and-drop (`draggable=true` + drop zones) needs drag events, not mouse events — use `cdp` with `DragEvent` dispatch for those.
 

@@ -2041,31 +2041,61 @@ struct EgModDll { std::wstring name; HMODULE h; EgModExecFn exec; };
 static std::vector<EgModDll> g_modDlls;
 static bool g_modDllsLoaded = false;
 
+static bool LoadOneModDll(const std::wstring& full, const wchar_t* display) {
+    HMODULE h = LoadLibraryW(full.c_str());
+    if (!h) { EgLog("mod: LoadLibrary fail %S", display); return false; }
+    EgModNameFn nameFn = (EgModNameFn)GetProcAddress(h, "EgModName");
+    EgModExecFn execFn = (EgModExecFn)GetProcAddress(h, "EgModExec");
+    if (!nameFn || !execFn) {
+        EgLog("mod: missing exports %S", display);
+        FreeLibrary(h);
+        return false;
+    }
+    EgModDll m; m.name = nameFn(); m.h = h; m.exec = execFn;
+    EgLog("mod: loaded dll mod '%S' (%S)", m.name.c_str(), display);
+    g_modDlls.push_back(m);
+    return true;
+}
+
+// 扫描引擎同级 mods\ 目录：顶层 *.dll + 每个子文件夹内的 *.dll（每模组一个文件夹的组织方式）
 static void LoadModDlls() {
     g_modDllsLoaded = true;
     wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
     wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
-    wchar_t mask[MAX_PATH]; _snwprintf(mask, MAX_PATH - 1, L"%s\\mods\\*.dll", dir);
+    std::wstring base = std::wstring(dir) + L"\\mods";
+    CreateDirectoryW(base.c_str(), NULL);
     WIN32_FIND_DATAW fd{};
+    // 顶层 dll
+    wchar_t mask[MAX_PATH]; _snwprintf(mask, MAX_PATH - 1, L"%s\\*.dll", base.c_str());
     HANDLE hf = FindFirstFileW(mask, &fd);
-    if (hf == INVALID_HANDLE_VALUE) { EgLog("mod: no dll mods"); return; }
+    if (hf != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            LoadOneModDll(base + L"\\" + fd.cFileName, fd.cFileName);
+        } while (FindNextFileW(hf, &fd));
+        FindClose(hf);
+    }
+    // 子文件夹内的 dll
+    wchar_t dmask[MAX_PATH]; _snwprintf(dmask, MAX_PATH - 1, L"%s\\*", base.c_str());
+    hf = FindFirstFileW(dmask, &fd);
+    if (hf == INVALID_HANDLE_VALUE) { if (g_modDlls.empty()) EgLog("mod: no dll mods"); return; }
     do {
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-        std::wstring full = std::wstring(dir) + L"\\mods\\" + fd.cFileName;
-        HMODULE h = LoadLibraryW(full.c_str());
-        if (!h) { EgLog("mod: LoadLibrary fail %S", fd.cFileName); continue; }
-        EgModNameFn nameFn = (EgModNameFn)GetProcAddress(h, "EgModName");
-        EgModExecFn execFn = (EgModExecFn)GetProcAddress(h, "EgModExec");
-        if (!nameFn || !execFn) {
-            EgLog("mod: missing exports %S", fd.cFileName);
-            FreeLibrary(h);
-            continue;
-        }
-        EgModDll m; m.name = nameFn(); m.h = h; m.exec = execFn;
-        EgLog("mod: loaded dll mod '%S' (%S)", m.name.c_str(), fd.cFileName);
-        g_modDlls.push_back(m);
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+        std::wstring sub = base + L"\\" + fd.cFileName;
+        wchar_t smask[MAX_PATH]; _snwprintf(smask, MAX_PATH - 1, L"%s\\*.dll", sub.c_str());
+        WIN32_FIND_DATAW sfd{};
+        HANDLE shf = FindFirstFileW(smask, &sfd);
+        if (shf == INVALID_HANDLE_VALUE) continue;
+        do {
+            if (sfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            wchar_t disp[MAX_PATH]; _snwprintf(disp, MAX_PATH - 1, L"%s\\%s", fd.cFileName, sfd.cFileName);
+            LoadOneModDll(sub + L"\\" + sfd.cFileName, disp);
+        } while (FindNextFileW(shf, &sfd));
+        FindClose(shf);
     } while (FindNextFileW(hf, &fd));
     FindClose(hf);
+    if (g_modDlls.empty()) EgLog("mod: no dll mods");
 }
 static void EnsureModDlls() { if (!g_modDllsLoaded) LoadModDlls(); }
 

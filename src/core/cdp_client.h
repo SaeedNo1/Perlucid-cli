@@ -29,3 +29,9 @@ bool EgCmdCdpFind(const std::string& selector, const std::string& urlMatch, std:
 
 // 文本读取：选择器元素 innerText；空选择器读 body（截断 4000 字符）
 bool EgCmdCdpText(const std::string& selector, const std::string& urlMatch, std::string& out);
+
+// 列出全部标签页：[i] url | title
+bool EgCmdCdpTabs(std::string& out);
+
+// 激活标签页到前台（Target.activateTarget）
+bool EgCmdCdpActivate(const std::string& urlMatch, std::string& out);

@@ -38,6 +38,8 @@
 #define EG_CMD_CDPTYPE  "cdptype"    // cdptype "文本" ["选择器"] [url匹配] —— 受信输入（arg1=选择器, extra=文本）
 #define EG_CMD_CDPFIND  "cdpfind"    // cdpfind "css选择器" [url匹配] —— querySelectorAll dump（arg1, arg2）
 #define EG_CMD_CDPTEXT  "cdptext"    // cdptext ["css选择器"] [url匹配] —— innerText 读取（arg1, arg2）
+#define EG_CMD_CDPTABS  "cdptabs"    // cdptabs —— 列出全部标签页（url|title）
+#define EG_CMD_CDPACT   "cdpactivate" // cdpactivate "url匹配" —— 激活标签页到前台
 #define EG_CMD_TELLUSER "telluser"   // telluser "markdown" —— agent 向用户展示消息窗口（extra 存 UTF-8 文本）
 #define EG_CMD_STOP     "stop"       // stop —— 引擎优雅退出：绿光/横幅/光标渐隐后进程退出
 #define EG_CMD_MODEXEC  "modexec"    // modexec "dll模组名" "宏\x1F参数1\x1F..." —— DLL 模组调用

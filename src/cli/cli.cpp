@@ -610,7 +610,7 @@ static bool ValidModName(const std::wstring& n) {
 static const wchar_t* const g_builtinCmds[] = {
     L"list", L"activate", L"cd", L"bringtofront", L"waitfor", L"find", L"snapshot", L"tree",
     L"move", L"scroll", L"js", L"cdp", L"cdpf", L"cdpshot", L"cdpclick", L"cdpdrag", L"cdptype",
-    L"cdpfind", L"cdptext", L"click", L"dragat", L"drag",
+    L"cdpfind", L"cdptext", L"cdptabs", L"cdpactivate", L"click", L"dragat", L"drag",
     L"gettext", L"getimage", L"send", L"sendpost", L"wait", L"clip", L"setvalue", L"setval",
     L"telluser", L"stop", L"shutdown", L"off", L"restart", L"unlock", L"loadmod", L"unloadmod",
     L"help", L"?", L"status", L"install", L"uninstall", L"exit", L"quit", L"q", L"mouse",
@@ -1201,6 +1201,19 @@ static bool ParseAndRun(const std::wstring& line, const std::string& path, std::
         PrintUtf8(buf);
         FreeLibrary(core);
         return okc != 0;
+    }
+    else if (c0 == L"cdptabs" || c0 == L"cdpactivate") {
+        // cdptabs / cdpactivate "url匹配子串"
+        std::wstring match = c0 == L"cdptabs" ? L"" : JoinTail(toks, i + 1);
+        if (c0 == L"cdpactivate" && match.empty()) {
+            PrintW(L"[ERROR] 用法: cdpactivate \"url匹配子串\"\r\n");
+            return false;
+        }
+        const char* fn = c0 == L"cdptabs" ? "EgCdpTabsCall" : "EgCdpActivateCall";
+        std::string out;
+        bool ok = CdpLocal(fn, WtoU(match).c_str(), "", out);
+        PrintUtf8(out);
+        return ok;
     }
     else if (c0 == L"click") {
         // click at (x,y) —— 物理坐标点击（优先）

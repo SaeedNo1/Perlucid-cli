@@ -40,6 +40,7 @@ waitfor "窗口短名" → activate → tree 或 list element（发现元素）
 | `cdp [url匹配] "js"` / `cdpf "文件"` / `cdpshot "路径.png"` | 浏览器 CDP：执行 JS / 大段 JS / 虚拟截图（浏览器需带 --remote-debugging-port 启动） |
 | `cdpclick "选择器\|x,y"` / `cdpdrag "起点" "终点"` / `cdptype "文本" ["选择器"]` | CDP 受信输入（isTrusted=true，后台标签页可用；选择器自动滚入视口） |
 | `cdpfind "选择器"` / `cdptext ["选择器"]` | CDP 元素查找（tag\|文本\|矩形）/ innerText 读取 |
+| `cdptabs` / `cdpactivate "url匹配"` | 列出全部标签页（url\|title）/ 把标签页切到前台 |
 | `telluser "markdown"` | 给用户留言（消息窗） |
 | `loadmod "路径"` / `unloadmod "名"` / `list mods` | 安装 / 卸载 / 列出 .egm 模组 |
 | `qq chat "会话名"` 等模组宏 | DLL 模组（引擎内运行，可写任意逻辑）；`qq sendmsg "名" "内容"` 发消息前会验证聊天标题 |

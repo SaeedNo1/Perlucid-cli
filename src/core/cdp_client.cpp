@@ -170,7 +170,7 @@ static std::string JsonEscape(const std::string& s) {
 }
 
 // ---------------- 目标发现：GET /json ----------------
-struct CdpTarget { std::string url; std::string wsUrl; };
+struct CdpTarget { std::string url; std::string title; std::string targetId; std::string wsUrl; };
 
 static bool HttpGetJson(const std::string& path, std::string& body) {
     const std::string& port = ResolveCdpPort();
@@ -286,12 +286,14 @@ static bool ParseTargets(const std::string& json, std::vector<CdpTarget>& out) {
                 depth--;
                 if (depth == 0 && objStart != std::string::npos) {
                     std::string obj = json.substr(objStart, i - objStart + 1);
-                    std::string type, url, ws;
+                    std::string type, url, title, tid, ws;
                     JsonGetString(obj, "type", type);
                     JsonGetString(obj, "url", url);
+                    JsonGetString(obj, "title", title);
+                    JsonGetString(obj, "id", tid);
                     JsonGetString(obj, "webSocketDebuggerUrl", ws);
                     if (type == "page" && !ws.empty() && url.rfind("devtools:", 0) != 0)
-                        out.push_back({ url, ws });
+                        out.push_back({ url, title, tid, ws });
                     objStart = std::string::npos;
                 }
             }
@@ -738,6 +740,38 @@ bool EgCmdCdpText(const std::string& selector, const std::string& urlMatch, std:
     return EgCmdCdp(urlMatch, js, out);
 }
 
+// 列出全部标签页：url | title（含后台页）
+bool EgCmdCdpTabs(std::string& out) {
+    std::string body;
+    if (!HttpGetJson("/json", body)) {
+        out = "CDP 端口不可达：请用浏览器带 --remote-debugging-port=<端口> 启动";
+        return false;
+    }
+    std::vector<CdpTarget> targets;
+    ParseTargets(body, targets);
+    if (targets.empty()) { out = "CDP 未发现任何 page 目标"; return false; }
+    char line[1024];
+    for (size_t i = 0; i < targets.size(); i++) {
+        _snprintf(line, 1023, "[%zu] %s | %s", i, targets[i].url.c_str(), targets[i].title.c_str());
+        out += line;
+        out += "\r\n";
+    }
+    return true;
+}
+
+// 激活标签页（Page.bringToFront：页面级 WS 即可切到前台；Target.activateTarget 需浏览器级 WS 无回包）
+bool EgCmdCdpActivate(const std::string& urlMatch, std::string& out) {
+    CdpTarget t;
+    std::string err;
+    if (!PickTarget(urlMatch, t, err)) { out = err; return false; }
+    std::string payload = "{\"id\":1,\"method\":\"Page.bringToFront\",\"params\":{}}";
+    std::string resp;
+    if (!CdpRoundTrip(t.wsUrl, payload, resp, err)) { out = err; return false; }
+    if (resp.find("\"error\"") != std::string::npos) { out = "bringToFront 拒绝: " + resp.substr(0, 200); return false; }
+    out = "[OK] activated: " + t.url.substr(0, 200);
+    return true;
+}
+
 // ---------------- CLI 本地直调导出（CDP 属用户会话操作，不走 SYSTEM 服务网络） ----------------
 static void CopyOut(const std::string& out, char* buf, int bufLen) {
     if (buf && bufLen > 0) {
@@ -784,6 +818,22 @@ extern "C" __declspec(dllexport) int __cdecl EgCdpFindCall(const char* selector,
 extern "C" __declspec(dllexport) int __cdecl EgCdpTextCall(const char* selector, const char* urlMatch, char* outBuf, int bufLen) {
     std::string out;
     bool ok = EgCmdCdpText(selector ? selector : "", urlMatch ? urlMatch : "", out);
+    CopyOut(out, outBuf, bufLen);
+    return ok ? 1 : 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl EgCdpTabsCall(const char* urlMatch, const char* urlMatch2, char* outBuf, int bufLen) {
+    (void)urlMatch; (void)urlMatch2;
+    std::string out;
+    bool ok = EgCmdCdpTabs(out);
+    CopyOut(out, outBuf, bufLen);
+    return ok ? 1 : 0;
+}
+
+extern "C" __declspec(dllexport) int __cdecl EgCdpActivateCall(const char* urlMatch, const char* unused, char* outBuf, int bufLen) {
+    (void)unused;
+    std::string out;
+    bool ok = EgCmdCdpActivate(urlMatch ? urlMatch : "", out);
     CopyOut(out, outBuf, bufLen);
     return ok ? 1 : 0;
 }
