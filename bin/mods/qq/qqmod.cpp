@@ -1,9 +1,9 @@
 ﻿// qqmod.cpp —— QQNT DLL 模组（底层原语版，取代 qq.egm）
 //
 // 编译（MinGW-w64）:
-//   g++ -std=c++17 -O2 -municode -shared -o bin\mods\qqmod.dll mods\qqmod.cpp -I <eg_ipc.h目录>
+//   g++ -std=c++17 -O2 -municode -shared -o bin\mods\qq\qqmod.dll bin\mods\qq\qqmod.cpp -I <eg_ipc.h目录>
 //
-// 部署：dll 放进引擎同级 mods\ 目录，引擎启动自动加载；修改后 easygui restart 热重载。
+// 部署：dll 放进引擎同级 mods\ 目录（bin\mods，每模组一个文件夹），引擎启动自动加载；修改后 easygui restart 热重载。
 //
 // QQNT 逆向结论（2026-12，QQ 9.9.37 实测）：
 // - UIA 只读：Invoke/accDoDefaultAction 被拒绝，一切交互必须 SendInput 级真实输入

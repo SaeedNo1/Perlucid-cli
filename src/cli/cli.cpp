@@ -700,27 +700,50 @@ static std::wstring ParseModText(const std::wstring& text, EgMod& mod) {
     return L"";
 }
 
-// 扫描 mods\*.egm 全部已安装模组（单个损坏只跳过并警告，不影响其它）
+// 扫描 mods\*.egm 与 mods\<子文件夹>\*.egm 全部已安装模组（单个损坏只跳过并警告，不影响其它）
+// 模组统一放在 exe 同级 mods\ 目录，每模组一个文件夹（源码 + README + egm/dll）
 static void LoadInstalledMods(std::vector<EgMod>& out, std::vector<std::wstring>* warnings = nullptr) {
     std::wstring dir = ModsDir();
+    std::vector<std::wstring> files;
     WIN32_FIND_DATAW fd{};
     HANDLE h = FindFirstFileW((dir + L"\\*.egm").c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) return;
-    do {
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) files.push_back(dir + L"\\" + fd.cFileName);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    // 子文件夹
+    WIN32_FIND_DATAW dd{};
+    HANDLE hd = FindFirstFileW((dir + L"\\*").c_str(), &dd);
+    if (hd != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(dd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+            if (wcscmp(dd.cFileName, L".") == 0 || wcscmp(dd.cFileName, L"..") == 0) continue;
+            std::wstring sub = dir + L"\\" + dd.cFileName;
+            HANDLE hs = FindFirstFileW((sub + L"\\*.egm").c_str(), &fd);
+            if (hs == INVALID_HANDLE_VALUE) continue;
+            do {
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) files.push_back(sub + L"\\" + fd.cFileName);
+            } while (FindNextFileW(hs, &fd));
+            FindClose(hs);
+        } while (FindNextFileW(hd, &dd));
+        FindClose(hd);
+    }
+    for (auto& path : files) {
         EgMod mod;
         std::wstring text;
-        if (!ReadTextFileUtf8(dir + L"\\" + fd.cFileName, text)) {
-            if (warnings) warnings->push_back(std::wstring(L"读取失败: ") + fd.cFileName);
+        if (!ReadTextFileUtf8(path, text)) {
+            if (warnings) warnings->push_back(std::wstring(L"读取失败: ") + path);
             continue;
         }
         std::wstring err = ParseModText(text, mod);
         if (!err.empty()) {
-            if (warnings) warnings->push_back(std::wstring(fd.cFileName) + L": " + err);
+            if (warnings) warnings->push_back(path + L": " + err);
             continue;
         }
         out.push_back(mod);
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
+    }
 }
 
 static int DoListMods() {

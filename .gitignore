@@ -1,5 +1,7 @@
-# ---- 构建产物 ----
+﻿# ---- 构建产物 ----
 bin/*
+!bin/mods
+!bin/mods/**
 !bin/easygui-agent.md
 *.new
 *.zip

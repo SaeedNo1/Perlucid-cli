@@ -136,22 +136,22 @@ extern "C" __declspec(dllexport) int EgModExec(const wchar_t* macro, int argc, c
 }
 ```
 
-Build and load (`mods/qq/qqmod.cpp` is a working QQNT adapter: open a chat via FindFirst + instant click + title verification, then paste-send with clipboard):
+Build and load (`bin/mods/qq/qqmod.cpp` is a working QQNT adapter: open a chat via FindFirst + instant click + title verification, then paste-send with clipboard):
 
 ```
-g++ -std=c++17 -O2 -municode -shared -o bin\mods\qq\qqmod.dll mods\qq\qqmod.cpp -I src\common
+g++ -std=c++17 -O2 -municode -shared -o bin\mods\qq\qqmod.dll bin\mods\qq\qqmod.cpp -I src\common
 easygui qq chat "contact"          :: dll mod: modname + macro
 easygui qq sendmsg "contact" "hi"  :: verifies the chat title before typing anything
 ```
 
-Each mod lives in its own folder under `mods/` with a README explaining usage (`mods/qq`, `mods/weixin`). DLL mods are auto-discovered at engine start — both `mods/*.dll` and `mods/*/ *.dll`; `easygui restart` hot-reloads them. They execute arbitrary code in the engine process — only install mods you trust.
+All mods live in one place: `bin\mods\` next to the exe, **one folder per mod** containing the source (dll mods), the mod file (`.egm`), and a README explaining usage — see `bin/mods/qq` and `bin/mods/weixin`. The engine auto-discovers both `mods\*.dll` / `mods\*.egm` and one folder level deep (`mods\<name>\*`); `easygui restart` hot-reloads DLL mods. DLL mods execute arbitrary code in the engine process — only install mods you trust.
 
 ### Script mods (.egm, lightweight)
 
-`.egm` is a plain-text macro format — sequences of existing easygui commands with `$param` substitution. Good for packaging action recipes, not for creating new primitives (see `mods/weixin`):
+`.egm` is a plain-text macro format — sequences of existing easygui commands with `$param` substitution. Good for packaging action recipes, not for creating new primitives (see `bin/mods/weixin`):
 
 ```
-easygui loadmod "mods/weixin/weixin.egm"  :: validates; detailed line-numbered errors on failure
+easygui loadmod "bin/mods/weixin/weixin.egm"  :: validates; detailed line-numbered errors on failure
 easygui list mods                  :: egm mods + dll mods
 easygui unloadmod "name"
 ```

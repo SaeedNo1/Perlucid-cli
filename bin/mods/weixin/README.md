@@ -1,11 +1,11 @@
-# weixin —— 微信适配模板（.egm 脚本模组）
+﻿# weixin —— 微信适配模板（.egm 脚本模组）
 
 `.egm` 是纯文本宏格式：把现成的 easygui 命令打包成一个宏，支持 `$参数` 替换。适合封装动作序列，不能创造新原语（需要创造原语请写 DLL 模组，参考 `mods/qq`）。
 
 ## 安装
 
 ```
-easygui loadmod "mods/weixin/weixin.egm"
+easygui loadmod "bin/mods/weixin/weixin.egm"
 easygui list mods
 ```
 
