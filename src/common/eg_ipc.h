@@ -33,6 +33,11 @@
 #define EG_CMD_CDP      "cdp"        // cdp [url匹配] "代码" —— CDP 调试协议在页面执行 JS（extra 存代码）
 #define EG_CMD_CDPF     "cdpf"       // cdpf "js文件" [url匹配] —— 从文件读 JS 经 CDP 执行（无长度限制）
 #define EG_CMD_CDPSHOT  "cdpshot"    // cdpshot "保存路径" [url匹配] —— CDP Page.captureScreenshot 虚拟截图
+#define EG_CMD_CDPCLICK "cdpclick"   // cdpclick "css选择器|x,y" [url匹配] —— Input 域受信点击（arg1=spec, arg2=url匹配）
+#define EG_CMD_CDPDRAG  "cdpdrag"    // cdpdrag "起点" "终点" [url匹配] —— 受信拖动（arg1/arg2, extra=url匹配）
+#define EG_CMD_CDPTYPE  "cdptype"    // cdptype "文本" ["选择器"] [url匹配] —— 受信输入（arg1=选择器, extra=文本）
+#define EG_CMD_CDPFIND  "cdpfind"    // cdpfind "css选择器" [url匹配] —— querySelectorAll dump（arg1, arg2）
+#define EG_CMD_CDPTEXT  "cdptext"    // cdptext ["css选择器"] [url匹配] —— innerText 读取（arg1, arg2）
 #define EG_CMD_TELLUSER "telluser"   // telluser "markdown" —— agent 向用户展示消息窗口（extra 存 UTF-8 文本）
 #define EG_CMD_STOP     "stop"       // stop —— 引擎优雅退出：绿光/横幅/光标渐隐后进程退出
 #define EG_CMD_MODEXEC  "modexec"    // modexec "dll模组名" "宏\x1F参数1\x1F..." —— DLL 模组调用

@@ -609,7 +609,8 @@ static bool ValidModName(const std::wstring& n) {
 // 内置命令名（模组宏不得与它们冲突，避免遮蔽核心命令）
 static const wchar_t* const g_builtinCmds[] = {
     L"list", L"activate", L"cd", L"bringtofront", L"waitfor", L"find", L"snapshot", L"tree",
-    L"move", L"scroll", L"js", L"cdp", L"cdpf", L"cdpshot", L"click", L"dragat", L"drag",
+    L"move", L"scroll", L"js", L"cdp", L"cdpf", L"cdpshot", L"cdpclick", L"cdpdrag", L"cdptype",
+    L"cdpfind", L"cdptext", L"click", L"dragat", L"drag",
     L"gettext", L"getimage", L"send", L"sendpost", L"wait", L"clip", L"setvalue", L"setval",
     L"telluser", L"stop", L"shutdown", L"off", L"restart", L"unlock", L"loadmod", L"unloadmod",
     L"help", L"?", L"status", L"install", L"uninstall", L"exit", L"quit", L"q", L"mouse",
@@ -1158,6 +1159,48 @@ static bool ParseAndRun(const std::wstring& line, const std::string& path, std::
         bool ok = CdpLocal("EgCdpShotCall", WtoU(rest[0]).c_str(), WtoU(match).c_str(), out);
         PrintUtf8(out);
         return ok;
+    }
+    else if (c0 == L"cdpclick" || c0 == L"cdpfind" || c0 == L"cdptext") {
+        // cdpclick "css选择器|x,y" [url匹配] / cdpfind "选择器" [url匹配] / cdptext ["选择器"] [url匹配]
+        std::vector<std::wstring> rest(toks.begin() + i + 1, toks.end());
+        if (rest.empty()) {
+            if (c0 == L"cdpclick") PrintW(L"[ERROR] 用法: cdpclick \"css选择器|x,y\" [url匹配子串]\r\n");
+            else if (c0 == L"cdpfind") PrintW(L"[ERROR] 用法: cdpfind \"css选择器\" [url匹配子串]\r\n");
+            else PrintW(L"[ERROR] 用法: cdptext [\"css选择器\"] [url匹配子串]\r\n");
+            return false;
+        }
+        const char* fn = c0 == L"cdpclick" ? "EgCdpClickCall" : (c0 == L"cdpfind" ? "EgCdpFindCall" : "EgCdpTextCall");
+        std::wstring match = JoinTail(rest, 1);
+        std::string out;
+        bool ok = CdpLocal(fn, WtoU(rest[0]).c_str(), WtoU(match).c_str(), out);
+        PrintUtf8(out);
+        return ok;
+    }
+    else if (c0 == L"cdpdrag" || c0 == L"cdptype") {
+        // cdpdrag "起点" "终点" [url匹配] / cdptype "文本" ["选择器"] [url匹配] —— 三参 CDP 导出
+        std::vector<std::wstring> rest(toks.begin() + i + 1, toks.end());
+        if (rest.size() < 2) {
+            if (c0 == L"cdpdrag") PrintW(L"[ERROR] 用法: cdpdrag \"css选择器|x,y\" \"css选择器|x,y\" [url匹配子串]\r\n");
+            else PrintW(L"[ERROR] 用法: cdptype \"文本\" [\"css选择器\"] [url匹配子串]\r\n");
+            return false;
+        }
+        wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
+        wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
+        wchar_t dll[MAX_PATH]; _snwprintf(dll, MAX_PATH - 1, L"%s\\easygui_core.dll", dir);
+        HMODULE core = LoadLibraryW(dll);
+        if (!core) { PrintW(L"[ERROR] 无法加载 easygui_core.dll\r\n"); return false; }
+        typedef int (__cdecl *CdpFn3)(const char*, const char*, const char*, char*, int);
+        CdpFn3 f = (CdpFn3)GetProcAddress(core, c0 == L"cdpdrag" ? "EgCdpDragCall" : "EgCdpTypeCall");
+        if (!f) { PrintW(L"[ERROR] 未找到 CDP 导出函数\r\n"); FreeLibrary(core); return false; }
+        std::string a = WtoU(rest[0]);
+        // cdptype: 第 2 参可能是选择器，第 3 参是 url 匹配
+        std::string b = WtoU(rest[1]);
+        std::string c = rest.size() >= 3 ? WtoU(JoinTail(rest, 2)) : "";
+        char buf[65536] = "";
+        int okc = f(a.c_str(), b.c_str(), c.c_str(), buf, sizeof(buf));
+        PrintUtf8(buf);
+        FreeLibrary(core);
+        return okc != 0;
     }
     else if (c0 == L"click") {
         // click at (x,y) —— 物理坐标点击（优先）

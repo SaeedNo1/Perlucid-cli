@@ -160,6 +160,23 @@ easygui unloadmod "name"
 
 QQNT (Electron, 9.9.x) rejects UIA Invoke/DoDefaultAction (UIA is read-only), its search suggestions are not clickable via automation, and only SendInput-level input drives it. `qq chat` opens a visible-list conversation in ~4s (FindFirst + instant click + header verification); `qq sendmsg` refuses to type until the chat title is verified. Contacts must be in the visible conversation list.
 
+### Browser automation via CDP (Edge/Chrome)
+
+Launch the browser with a debug port once (`msedge --remote-debugging-port=9222`), or let EasyGUI discover the port from Edge's `DevToolsActivePort` file. All commands are fully virtual — no focus stealing, no IME, no clipboard:
+
+| command | what it does |
+|---|---|
+| `cdp [url匹配] "js"` | evaluate JS in the page (`Runtime.evaluate`) |
+| `cdpf "js文件" [url匹配]` | evaluate a large JS file (no IPC length limit) |
+| `cdpshot "路径.png" [url匹配]` | virtual screenshot via `Page.captureScreenshot` |
+| `cdpclick "选择器\|x,y" [url匹配]` | **trusted** click (`Input.dispatchMouseEvent`); selector auto-scrolls into view |
+| `cdpdrag "起点\|x,y" "终点\|x,y" [url匹配]` | trusted drag (press + 24 interpolated moves + release) |
+| `cdptype "文本" ["选择器"] [url匹配]` | type text (clicks into the selector first, then `Input.insertText`; JS fallback for background tabs) |
+| `cdpfind "选择器" [url匹配]` | list matched elements: `tag\|text\|left,top,w,h` (max 20) |
+| `cdptext ["选择器"] [url匹配]` | read `innerText` (whole body if no selector) |
+
+`url匹配` = substring to pick the tab; omit for the first page. `isTrusted=true` events from the `Input` domain are accepted by sites that ignore synthetic JS events. Note: HTML5 native drag-and-drop (`draggable=true` + drop zones) needs drag events, not mouse events — use `cdp` with `DragEvent` dispatch for those.
+
 ## License
 
 [MIT](LICENSE)

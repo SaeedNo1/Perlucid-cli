@@ -90,6 +90,11 @@ static void Dispatch(const EgRequest& req, std::string& out, bool& ok) {
     if (strcmp(req.cmd, EG_CMD_CDP) == 0)      { ok = EgCmdCdp(req.arg1, req.extra, out); return; }
     if (strcmp(req.cmd, EG_CMD_CDPF) == 0)     { ok = EgCmdCdpFile(req.arg1, req.arg2, out); return; }
     if (strcmp(req.cmd, EG_CMD_CDPSHOT) == 0)  { ok = EgCmdCdpShot(req.arg1, req.arg2, out); return; }
+    if (strcmp(req.cmd, EG_CMD_CDPCLICK) == 0) { ok = EgCmdCdpClick(req.arg1, req.arg2, out); return; }
+    if (strcmp(req.cmd, EG_CMD_CDPDRAG) == 0)  { ok = EgCmdCdpDrag(req.arg1, req.arg2, req.extra, out); return; }
+    if (strcmp(req.cmd, EG_CMD_CDPTYPE) == 0)  { ok = EgCmdCdpType(req.extra, req.arg1, req.arg2, out); return; }
+    if (strcmp(req.cmd, EG_CMD_CDPFIND) == 0)  { ok = EgCmdCdpFind(req.arg1, req.arg2, out); return; }
+    if (strcmp(req.cmd, EG_CMD_CDPTEXT) == 0)  { ok = EgCmdCdpText(req.arg1, req.arg2, out); return; }
     if (strcmp(req.cmd, EG_CMD_TELLUSER) == 0) { ok = EgCmdTellUser(req.extra, out); return; }
     if (strcmp(req.cmd, EG_CMD_MODLIST) == 0)  { ok = EgCmdModList(out); return; }
     if (strcmp(req.cmd, EG_CMD_MODEXEC) == 0)  { ok = EgCmdModExec(req.arg1, req.extra, out); return; }
