@@ -35,6 +35,50 @@
 #define EG_CMD_CDPSHOT  "cdpshot"    // cdpshot "保存路径" [url匹配] —— CDP Page.captureScreenshot 虚拟截图
 #define EG_CMD_TELLUSER "telluser"   // telluser "markdown" —— agent 向用户展示消息窗口（extra 存 UTF-8 文本）
 #define EG_CMD_STOP     "stop"       // stop —— 引擎优雅退出：绿光/横幅/光标渐隐后进程退出
+#define EG_CMD_MODEXEC  "modexec"    // modexec "dll模组名" "宏\x1F参数1\x1F..." —— DLL 模组调用
+#define EG_CMD_MODLIST  "modlist"    // modlist —— 列出已加载的 DLL 模组
+
+// DLL 模组 API：引擎传给模组的底层原语集合（模组只收函数指针，无需链接 core.dll）
+// 模组在引擎进程内运行，可任意调用 Win32 API；UIA/鼠标/键盘能力经由此表
+struct EgModApi {
+    int version;                         // 当前 = 1
+    // 解析元素：path 如 "~/QQ"，name 为子串匹配名；返回 cookie（0=失败），用完 release
+    int  (*resolve)(const char* pathUtf8, const char* nameUtf8);
+    void (*release)(int cookie);
+    // UIA 调用（InvokePattern，缺则 Legacy DoDefaultAction）；1 成功
+    int  (*invoke)(int cookie);
+    // UIA ValuePattern 直写文本；1 成功
+    int  (*setValueW)(int cookie, const wchar_t* text);
+    // 真实光标点击元素中心（先平滑移动）；1 成功
+    int  (*focusClick)(int cookie);
+    // 元素矩形（屏幕物理坐标）；1 成功
+    int  (*rect)(int cookie, long* x, long* y, long* w, long* h);
+    // 向当前键盘焦点输入文本（VK+扫描码路径，QQNT 可达；含 [键]/\n 解析）
+    int  (*sendTextW)(const wchar_t* text);
+    // 组合键："Ctrl+v" / "Enter" / "Ctrl+Shift+Esc"，+ 分隔；1 成功
+    int  (*sendChordW)(const wchar_t* combo);
+    // 真实光标点击屏幕坐标
+    int  (*clickAt)(long x, long y);
+    // 深搜当前路径树下所有"名称匹配 text"的可见元素，输出到 outUtf8：
+    //   每行 "名称|x,y,w,h\n"，最多 30 条；返回命中条数
+    int  (*treeFindText)(const char* pathUtf8, const wchar_t* text, char* outUtf8, int cap);
+    // 写剪贴板（CF_UNICODETEXT）；1 成功
+    int  (*clipSetW)(const wchar_t* text);
+    // 引擎日志（logs\engine.log）
+    void (*log)(const char* utf8);
+    // v1.1：UIA 原生 FindFirst（名称属性条件，provider 内部搜索，比逐节点 DFS 快一个量级）
+    int  (*findFast)(const char* pathUtf8, const char* nameUtf8);
+};
+
+// DLL 模组必须导出：
+//   const wchar_t* EgModName();
+//   int EgModExec(const wchar_t* macro, int argc, const wchar_t** argv,
+//                 const EgModApi* api, char* outUtf8, int outCap);
+// 返回 1 成功 / 0 失败；outUtf8 写回 UTF-8 结果文本（CLI 原样打印）
+typedef const wchar_t* (*EgModNameFn)();
+typedef int (*EgModExecFn)(const wchar_t* macro, int argc, const wchar_t** argv,
+                           const EgModApi* api, char* outUtf8, int outCap);
+
 #define EG_CMD_WAITFOR  "waitfor"    // waitfor "名" [秒] —— 轮询等待窗口/元素出现（a=超时毫秒）
 #define EG_CMD_FIND     "find"       // find "名" —— 跨全部顶层窗口深搜元素，输出路径
 #define EG_CMD_WINMOVE  "winmove"    // winmove "窗口名" (x,y) —— 移动窗口

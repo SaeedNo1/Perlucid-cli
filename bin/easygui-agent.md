@@ -40,7 +40,7 @@ waitfor "窗口短名" → activate → tree 或 list element（发现元素）
 | `js "代码"` / `cdp [url匹配] "代码"` | 网页执行 JS（地址栏 / CDP 注入） |
 | `telluser "markdown"` | 给用户留言（消息窗） |
 | `loadmod "路径"` / `unloadmod "名"` / `list mods` | 安装 / 卸载 / 列出 .egm 模组 |
-| `qq sendmsg "张三" "你好"` 等模组宏 | 模组宏可直接当命令用（同名宏用 `模组名 宏名` 命名空间调用） |
+| `qq chat "会话名"` 等模组宏 | DLL 模组（引擎内运行，可写任意逻辑）；`qq sendmsg "名" "内容"` 发消息前会验证聊天标题 |
 
 ## 管理
 

@@ -40,6 +40,10 @@ bool EgCmdWinRestore(const std::string& name, std::string& out);
 bool EgCmdScroll(const std::string& path, const std::string& name, const std::string& dir, long count, bool mouse, std::string& out);
 bool EgCmdJs(const std::string& path, const std::string& code, std::string& out);
 
+// ---- DLL 模组系统 ----
+bool EgCmdModList(std::string& out);
+bool EgCmdModExec(const std::string& modName, const std::string& payload, std::string& out);
+
 // ---- CDP 调试协议（cdp_client.cpp）----
 bool EgCmdCdp(const std::string& urlMatch, const std::string& code, std::string& out);
 bool EgCmdCdpFile(const std::string& filePath, const std::string& urlMatch, std::string& out);

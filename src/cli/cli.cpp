@@ -901,7 +901,19 @@ static bool ParseAndRun(const std::wstring& line, const std::string& path, std::
             if (!tgt.empty()) p.arg1 = WtoU(tgt); // list element "窗口名" 单命令直达
         }
         else if (w == L"image" || w == L"images") strncpy(p.cmd, EG_CMD_IMAGES, 23);
-        else if (w == L"mods") { return DoListMods() == 0; }
+        else if (w == L"mods") {
+            int rc = DoListMods();
+            // DLL 模组（引擎侧加载）
+            EgRequest req{};
+            req.magic = EG_REQ_MAGIC;
+            strncpy(req.cmd, EG_CMD_MODLIST, 23);
+            std::string resp; bool ok = false;
+            if (SendRequest(req, resp, ok) && !resp.empty()) {
+                PrintW(L"--- DLL 模组 ---\r\n");
+                PrintUtf8(resp);
+            }
+            return true;
+        }
         else { PrintW(L"[ERROR] list 的对象: windows / element / image / mods\r\n"); return false; }
         p.valid = true;
     }
@@ -1491,6 +1503,24 @@ static bool ParseAndRun(const std::wstring& line, const std::string& path, std::
         for (auto& mod : mods)
             for (auto& m : mod.macros)
                 if (LowerW(m.name) == c0) return RunMacro(mod, m, args, path);
+        // ② DLL 模组：c0 = 模组名，剩余 token = 宏名 + 参数
+        {
+            EgRequest req{};
+            req.magic = EG_REQ_MAGIC;
+            strncpy(req.cmd, EG_CMD_MODEXEC, 23);
+            strncpy(req.arg1, WtoU(toks[i]).c_str(), 511);
+            std::string payload;
+            for (size_t k = i + 1; k < toks.size(); k++) {
+                if (k > i + 1) payload += '\x1F';
+                payload += WtoU(toks[k]);
+            }
+            strncpy(req.extra, payload.c_str(), 4095);
+            std::string resp; bool ok = false;
+            if (SendRequest(req, resp, ok)) {
+                PrintUtf8(resp);
+                return ok;
+            }
+        }
         PrintW((std::wstring(L"[ERROR] 未知命令: ") + toks[i] + L"（输入 help 查看帮助）\r\n").c_str());
         return false;
     }
@@ -1661,7 +1691,11 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (g_engineNewlySpawned) PrintAgentIntro();
         std::wstring line = argv[1];
-        for (int k = 2; k < argc; k++) { line += L" "; line += argv[k]; }
+        for (int k = 2; k < argc; k++) {
+            line += L" ";
+            if (wcschr(argv[k], L' ')) { line += L"\""; line += argv[k]; line += L"\""; } // 含空格参数重组引号（模组宏参数）
+            else line += argv[k];
+        }
         bool ok = ParseAndRun(line, "~");
         ReleaseSessionLock();
         SetConsoleOutputCP(oldCp);

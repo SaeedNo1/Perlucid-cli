@@ -91,6 +91,8 @@ static void Dispatch(const EgRequest& req, std::string& out, bool& ok) {
     if (strcmp(req.cmd, EG_CMD_CDPF) == 0)     { ok = EgCmdCdpFile(req.arg1, req.arg2, out); return; }
     if (strcmp(req.cmd, EG_CMD_CDPSHOT) == 0)  { ok = EgCmdCdpShot(req.arg1, req.arg2, out); return; }
     if (strcmp(req.cmd, EG_CMD_TELLUSER) == 0) { ok = EgCmdTellUser(req.extra, out); return; }
+    if (strcmp(req.cmd, EG_CMD_MODLIST) == 0)  { ok = EgCmdModList(out); return; }
+    if (strcmp(req.cmd, EG_CMD_MODEXEC) == 0)  { ok = EgCmdModExec(req.arg1, req.extra, out); return; }
     if (strcmp(req.cmd, EG_CMD_WAITFOR) == 0)  { ok = EgCmdWaitFor(path, req.arg1, req.a, out); return; }
     if (strcmp(req.cmd, EG_CMD_FIND) == 0)     { ok = EgCmdFind(req.arg1, out); return; }
     if (strcmp(req.cmd, EG_CMD_WINMOVE) == 0)  { ok = EgCmdWinMove(req.arg1, req.x, req.y, out); return; }

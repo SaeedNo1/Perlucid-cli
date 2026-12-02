@@ -119,40 +119,46 @@ easygui_engine.exe + easygui_core.dll (user-mode UIA engine)
 
 ## Mods
 
-`.egm` (EasyGUI Mod) is a plain-text format that adapts EasyGUI to custom applications. Example (`mods/qq.egm`):
+Two mod types — both loaded from the `mods\` directory next to the exe:
 
-```
-#easygui-mod
-@name qq
-@version 1.0
-@desc QQ desktop adapter
+### DLL mods (full power)
 
-@macro sendmsg $contact $text
-activate "QQ"
-setvalue "搜索" "$contact"
-wait(1.5)
-send "[Enter]"
-clip $text
-send "[Ctrl] v"
-send "[Enter]"
-```
+A DLL mod runs **inside the engine** and receives the `EgModApi` function-pointer table: UIA element resolution (native `FindFirst`/`FindAll`, hang-proof path resolution), Invoke / ValuePattern, real-input clicks (instant), keyboard (VK-scancode path, reaches QQNT), clipboard, logging — plus unrestricted Win32 access. Export two symbols:
 
-Install and use:
+```cpp
+#include "eg_ipc.h"   // src/common/eg_ipc.h — EgModApi + contract
 
-```
-easygui loadmod "mods/qq.egm"     :: validates; detailed error with line number on failure
-easygui list mods                 :: installed mods and macro signatures
-easygui qq sendmsg "张三" "晚上好"   :: namespaced call (modname macroname)
-easygui sendmsg "张三" "晚上好"      :: bare call (first mod defining the macro wins)
-easygui unloadmod "qq"
+extern "C" __declspec(dllexport) const wchar_t* EgModName() { return L"qq"; }
+extern "C" __declspec(dllexport) int EgModExec(const wchar_t* macro, int argc, const wchar_t** argv,
+                                               const EgModApi* api, char* outUtf8, int outCap) {
+    // dispatch macro/argv freely — e.g. app-specific recipes, retries, verification
+    return 0;
+}
 ```
 
-Notes:
+Build and load (`mods/qqmod.cpp` is a working QQNT adapter: open a chat via FindFirst + instant click + title verification, then paste-send with clipboard):
 
-- `$params` expand to quoted arguments at run time; `$1..$9` positional forms also work
-- Macro bodies are ordinary easygui commands, executed step by step with echo; the macro aborts on the first failing step
-- Macro names cannot shadow built-in commands; the `mods\` directory next to the exe holds installed mods
-- Shipped mods (`mods/qq.egm`, `mods/weixin.egm`) are best-effort templates — element names may need tuning for your app version
+```
+g++ -std=c++17 -O2 -municode -shared -o bin\mods\qqmod.dll mods\qqmod.cpp -I src\common
+easygui qq chat "contact"          :: dll mod: modname + macro
+easygui qq sendmsg "contact" "hi"  :: verifies the chat title before typing anything
+```
+
+DLL mods are auto-discovered at engine start; `easygui restart` hot-reloads them. They execute arbitrary code in the engine process — only install mods you trust.
+
+### Script mods (.egm, lightweight)
+
+`.egm` is a plain-text macro format — sequences of existing easygui commands with `$param` substitution. Good for packaging action recipes, not for creating new primitives (see `mods/weixin.egm`):
+
+```
+easygui loadmod "mods/weixin.egm"  :: validates; detailed line-numbered errors on failure
+easygui list mods                  :: egm mods + dll mods
+easygui unloadmod "name"
+```
+
+### QQNT notes (qqmod)
+
+QQNT (Electron, 9.9.x) rejects UIA Invoke/DoDefaultAction (UIA is read-only), its search suggestions are not clickable via automation, and only SendInput-level input drives it. `qq chat` opens a visible-list conversation in ~4s (FindFirst + instant click + header verification); `qq sendmsg` refuses to type until the chat title is verified. Contacts must be in the visible conversation list.
 
 ## License
 

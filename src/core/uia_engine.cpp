@@ -269,6 +269,32 @@ static IUIAutomationElement* DfsFind(IUIAutomationElement* root, const std::wstr
 
 static IUIAutomationElement* ResolveSegment(IUIAutomationElement* cur, const std::wstring& seg) {
     if (!cur || seg.empty()) { if (cur) cur->Release(); return NULL; }
+    // 快路径：UIA 原生 FindFirst（Children 域，精确名，忽略大小写）
+    // 桌面根枚举会碰到挂起窗口（UIA 对挂起 provider 阻塞 ~30s，QQ 适配实测），
+    // 原生条件搜索把遍历交给 UIA 核心，毫秒级且不被单个挂起窗口拖死
+    {
+        VARIANT v;
+        VariantInit(&v);
+        v.vt = VT_BSTR;
+        v.bstrVal = SysAllocString(seg.c_str());
+        IUIAutomationCondition* cond = NULL;
+        IUIAutomationCondition* condIC = NULL;
+        HRESULT hr = g_uia->CreatePropertyCondition(UIA_NamePropertyId, v, &cond);
+        if (SUCCEEDED(hr) && cond)
+            g_uia->CreatePropertyConditionEx(UIA_NamePropertyId, v,
+                                             PropertyConditionFlags_IgnoreCase, &condIC);
+        VariantClear(&v);
+        IUIAutomationElement* f = NULL;
+        if (condIC) {
+            cur->FindFirst(TreeScope_Children, condIC, &f);
+            condIC->Release();
+        }
+        else if (cond) {
+            cur->FindFirst(TreeScope_Children, cond, &f);
+        }
+        if (cond) cond->Release();
+        if (f) return f;
+    }
     IUIAutomationElement* r = WalkChildrenFind(cur, seg);
     if (r) return r;
     // 从根解析窗口段时限制搜索范围，避免全桌面 DFS 过重
@@ -276,6 +302,27 @@ static IUIAutomationElement* ResolveSegment(IUIAutomationElement* cur, const std
     CONTROLTYPEID ct = 0; cur->get_CurrentControlType(&ct);
     if (ct == 0) cap = 5000; // 根桌面
     return DfsFind(cur, seg, cap);
+}
+
+// 顶层窗口快速定位：EnumWindows + 防挂标题匹配（挂起窗口 300ms 跳过，不拖死 UIA 枚举）
+static IUIAutomationElement* FindTopWindowFast(const std::wstring& seg) {
+    struct Ctx { const std::wstring* seg; HWND h; } ctx{ &seg, NULL };
+    EnumWindows([](HWND hwnd, LPARAM lp) -> BOOL {
+        Ctx* c = (Ctx*)lp;
+        if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return TRUE;
+        wchar_t title[256] = L"";
+        DWORD_PTR res = 0;
+        if (!SendMessageTimeoutW(hwnd, WM_GETTEXT, 255, (LPARAM)title,
+                                 SMTO_ABORTIFHUNG | SMTO_BLOCK, 300, &res))
+            return TRUE; // 挂起/超时窗口跳过
+        title[255] = 0;
+        if (wcsstr(title, c->seg->c_str())) { c->h = hwnd; return FALSE; }
+        return TRUE;
+    }, (LPARAM)&ctx);
+    if (!ctx.h) return NULL;
+    IUIAutomationElement* el = NULL;
+    if (FAILED(g_uia->ElementFromHandle(ctx.h, &el)) || !el) return NULL;
+    return el;
 }
 
 void* EgResolvePathUtf8(const std::string& pathUtf8, std::string& err) {
@@ -299,8 +346,15 @@ void* EgResolvePathUtf8(const std::string& pathUtf8, std::string& err) {
     if (FAILED(g_uia->GetRootElement(&root)) || !root) { err = "cannot get desktop root"; return NULL; }
     if (segs.empty()) return root; // "~" 即桌面根（explorer）
     IUIAutomationElement* curEl = root;
+    bool firstSeg = true;
     for (auto& seg : segs) {
-        IUIAutomationElement* next = ResolveSegment(curEl, seg);
+        IUIAutomationElement* next = NULL;
+        if (firstSeg && curEl == root) {
+            // 首段 = 顶层窗口：走 EnumWindows 防挂匹配（桌面根直接子枚举会被挂起窗口拖死 ~30s）
+            next = FindTopWindowFast(seg);
+        }
+        firstSeg = false;
+        if (!next) next = ResolveSegment(curEl, seg);
         if (curEl != root) curEl->Release();
         if (!next) {
             err = EgWideToUtf8((L"element not found: " + seg).c_str());
@@ -1760,4 +1814,290 @@ bool EgCmdGetImage(const std::string& path, const std::string& name, std::string
     if (!CaptureRectToPng(r, NULL, file)) { out = "capture failed"; return false; }
     out = EgWideToUtf8(file.c_str());
     return true;
+}
+
+// ---------------- DLL 模组系统 ----------------
+// 模组 dll 放在引擎同级 mods\ 目录，导出 EgModName / EgModExec。
+// 引擎把底层原语（UIA 解析/Invoke/ValuePattern/真实点击/键盘/剪贴板/深搜矩形）
+// 以函数指针表（EgModApi）传入；模组在引擎进程内可任意调用 Win32 API。
+#include "eg_ipc.h"
+
+// ---- 元素 cookie 生命周期 ----
+static std::vector<IUIAutomationElement*> g_modElems;
+static IUIAutomationElement* ModElem(int cookie) {
+    if (cookie <= 0 || cookie > (int)g_modElems.size()) return NULL;
+    return g_modElems[cookie - 1];
+}
+static int ModResolve(const char* pathUtf8, const char* nameUtf8) {
+    std::string err;
+    std::string p = pathUtf8 && *pathUtf8 ? pathUtf8 : "~";
+    std::string n = nameUtf8 ? nameUtf8 : "";
+    IUIAutomationElement* el = NULL;
+    if (n.empty()) {
+        el = (IUIAutomationElement*)EgResolvePathUtf8(p, err);
+    }
+    else {
+        std::string sub = (p == "~") ? "~/" + n : p + "/" + n;
+        el = (IUIAutomationElement*)EgResolvePathUtf8(sub, err);
+        if (!el) el = (IUIAutomationElement*)EgResolvePathUtf8("~/" + n, err);
+        if (!el) { // 兜底：从路径元素按名字深搜
+            IUIAutomationElement* base = (IUIAutomationElement*)EgResolvePathUtf8(p, err);
+            if (base) {
+                el = DfsFind(base, EgUtf8ToWide(n), 5000);
+                if (el != base) base->Release();
+            }
+        }
+    }
+    if (!el) { EgLog("mod: resolve fail path=%s name=%s", p.c_str(), n.c_str()); return 0; }
+    g_modElems.push_back(el);
+    return (int)g_modElems.size();
+}
+static void ModRelease(int cookie) {
+    IUIAutomationElement* el = ModElem(cookie);
+    if (el) { el->Release(); g_modElems[cookie - 1] = NULL; }
+}
+static int ModInvoke(int cookie) {
+    IUIAutomationElement* el = ModElem(cookie);
+    if (!el) return 0;
+    std::string how;
+    return UiPatternClick(el, how) ? 1 : 0;
+}
+static int ModSetValueW(int cookie, const wchar_t* text) {
+    IUIAutomationElement* el = ModElem(cookie);
+    if (!el || !text) return 0;
+    IUnknown* unk = NULL;
+    if (FAILED(el->GetCurrentPattern(UIA_ValuePatternId, &unk)) || !unk) return 0;
+    IUIAutomationValuePattern* p = NULL;
+    unk->QueryInterface(IID_IUIAutomationValuePattern, (void**)&p); unk->Release();
+    if (!p) return 0;
+    BSTR b = SysAllocString(text);
+    HRESULT hr = p->SetValue(b);
+    SysFreeString(b);
+    p->Release();
+    return SUCCEEDED(hr) ? 1 : 0;
+}
+static int ModFocusClick(int cookie) {
+    IUIAutomationElement* el = ModElem(cookie);
+    if (!el) return 0;
+    POINT pt;
+    if (!ElemCenter(el, pt)) return 0;
+    // 瞬时点击：SetCursorPos + SendInput（无光标动画；QQNT 只认真实输入事件，动画纯耗时）
+    SetCursorPos(pt.x, pt.y);
+    MouseClick(false);
+    OverlayNotifyClick(pt.x, pt.y, ElemDisplayName(el).c_str());
+    return 1;
+}
+static int ModRect(int cookie, long* x, long* y, long* w, long* h) {
+    IUIAutomationElement* el = ModElem(cookie);
+    if (!el || !x || !y || !w || !h) return 0;
+    EgRect r = ElemRect(el);
+    *x = r.left; *y = r.top;
+    *w = r.right - r.left; *h = r.bottom - r.top;
+    return (*w > 0 && *h > 0) ? 1 : 0;
+}
+static int ModSendTextW(const wchar_t* text) {
+    if (!text) return 0;
+    std::vector<DWORD> held;
+    SendTextSegment(text, held);
+    return 1;
+}
+static int ModSendChordW(const wchar_t* combo) {
+    if (!combo || !*combo) return 0;
+    // "Ctrl+v" / "Enter" / "Ctrl+Shift+Esc"：+ 分隔；修饰键按住，最后一个键 tap 后释放修饰键
+    std::vector<DWORD> mods;
+    std::wstring last;
+    std::wstring cur;
+    for (const wchar_t* p = combo; ; p++) {
+        if (*p == L'+' || *p == L'\0') {
+            if (cur.empty()) { if (*p == L'\0') break; cur.clear(); continue; }
+            DWORD vk = 0;
+            std::wstring nextLast = cur;
+            if (*p != L'\0' && ModifierVk(cur, vk)) {
+                SendVk(vk, false);
+                mods.push_back(vk);
+            }
+            else if (ModifierVk(cur, vk) && *(p + 1) == L'\0') {
+                last = cur; // 末段本身是修饰键：按 tap 处理
+            }
+            else last = nextLast;
+            cur.clear();
+            if (*p == L'\0') break;
+            continue;
+        }
+        cur += *p;
+    }
+    if (last.empty()) return 0;
+    DWORD vk = 0;
+    if (ModifierVk(last, vk) || NamedKeyVk(last, vk)) {
+        SendVkTap(vk);
+    }
+    else if (last.size() == 1) {
+        wchar_t c = towlower(last[0]);
+        if (c >= L'a' && c <= L'z') SendVkTap(0x41 + (c - L'a'));
+        else if (c >= L'0' && c <= L'9') SendVkTap(0x30 + (c - L'0'));
+        else return 0;
+    }
+    else return 0;
+    for (size_t j = mods.size(); j > 0; j--) SendVk(mods[j - 1], true);
+    return 1;
+}
+static int ModClickAt(long x, long y) {
+    SetCursorPos(x, y);
+    MouseClick(false);
+    OverlayNotifyClick(x, y, L"");
+    return 1;
+}
+static int ModTreeFindText(const char* pathUtf8, const wchar_t* text, char* outUtf8, int cap) {
+    if (!outUtf8 || cap <= 0 || !text || !*text) return 0;
+    std::string err;
+    IUIAutomationElement* base = (IUIAutomationElement*)EgResolvePathUtf8(pathUtf8 && *pathUtf8 ? pathUtf8 : "~", err);
+    if (!base) return 0;
+    // UIA 原生 FindAll：搜索在 provider（QQNT/Chromium）内部执行，免逐节点 COM 往返
+    VARIANT v;
+    VariantInit(&v);
+    v.vt = VT_BSTR;
+    v.bstrVal = SysAllocString(text);
+    IUIAutomationCondition* cond = NULL;
+    HRESULT hr = g_uia->CreatePropertyCondition(UIA_NamePropertyId, v, &cond);
+    VariantClear(&v);
+    if (FAILED(hr) || !cond) { base->Release(); return 0; }
+    IUIAutomationElementArray* arr = NULL;
+    hr = base->FindAll(TreeScope_Descendants, cond, &arr);
+    cond->Release();
+    base->Release();
+    if (FAILED(hr) || !arr) return 0;
+    int n = 0, found = 0;
+    arr->get_Length(&n);
+    std::string out;
+    for (int i = 0; i < n && found < 30; i++) {
+        IUIAutomationElement* el = NULL;
+        if (FAILED(arr->GetElement(i, &el)) || !el) continue;
+        EgRect r = ElemRect(el);
+        if (r.right > r.left && r.bottom > r.top) {
+            char line[1024];
+            std::string nm = EgWideToUtf8(ElemDisplayName(el).c_str());
+            _snprintf(line, sizeof(line) - 1, "%s|%ld,%ld,%ld,%ld\n", nm.c_str(),
+                      (long)r.left, (long)r.top, (long)(r.right - r.left), (long)(r.bottom - r.top));
+            line[sizeof(line) - 1] = 0;
+            if ((int)out.size() + (int)strlen(line) < cap - 1) { out += line; found++; }
+        }
+        el->Release();
+    }
+    arr->Release();
+    snprintf(outUtf8, cap, "%s", out.c_str());
+    return found;
+}
+static int ModClipSetW(const wchar_t* text) {
+    if (!text || !OpenClipboard(NULL)) return 0;
+    EmptyClipboard();
+    size_t bytes = (wcslen(text) + 1) * sizeof(wchar_t);
+    HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!g) { CloseClipboard(); return 0; }
+    void* p = GlobalLock(g);
+    memcpy(p, text, bytes);
+    GlobalUnlock(g);
+    SetClipboardData(CF_UNICODETEXT, g);
+    CloseClipboard();
+    return 1;
+}
+static void ModLog(const char* utf8) { EgLog("mod: %s", utf8 ? utf8 : ""); }
+
+// v1.1：UIA 原生 FindFirst —— 名称条件搜索在 provider（QQNT/Chromium）内部执行，
+// 免去逐节点 COM 往返（QQ 巨树下 DFS 需 30-45s，FindFirst 秒级）
+static int ModFindFast(const char* pathUtf8, const char* nameUtf8) {
+    DWORD t0 = GetTickCount();
+    std::string err;
+    IUIAutomationElement* base = (IUIAutomationElement*)EgResolvePathUtf8(pathUtf8 && *pathUtf8 ? pathUtf8 : "~", err);
+    if (!base) { EgLog("mod: findFast resolve fail path=%s", pathUtf8 ? pathUtf8 : "~"); return 0; }
+    DWORD t1 = GetTickCount();
+    if (!nameUtf8 || !*nameUtf8) { base->Release(); return 0; }
+    std::wstring wname = EgUtf8ToWide(nameUtf8);
+    VARIANT v;
+    VariantInit(&v);
+    v.vt = VT_BSTR;
+    v.bstrVal = SysAllocString(wname.c_str());
+    IUIAutomationCondition* cond = NULL;
+    HRESULT hr = g_uia->CreatePropertyCondition(UIA_NamePropertyId, v, &cond);
+    VariantClear(&v);
+    if (FAILED(hr) || !cond) { base->Release(); return 0; }
+    IUIAutomationElement* found = NULL;
+    hr = base->FindFirst(TreeScope_Descendants, cond, &found);
+    cond->Release();
+    base->Release();
+    EgLog("mod: findFast '%s' resolve=%dms find=%dms hit=%d", nameUtf8, t1 - t0, GetTickCount() - t1, found ? 1 : 0);
+    if (!found) return 0;
+    g_modElems.push_back(found);
+    return (int)g_modElems.size();
+}
+
+static const EgModApi g_modApi = {
+    1, ModResolve, ModRelease, ModInvoke, ModSetValueW, ModFocusClick, ModRect,
+    ModSendTextW, ModSendChordW, ModClickAt, ModTreeFindText, ModClipSetW, ModLog,
+    ModFindFast
+};
+
+// ---- DLL 加载 ----
+struct EgModDll { std::wstring name; HMODULE h; EgModExecFn exec; };
+static std::vector<EgModDll> g_modDlls;
+static bool g_modDllsLoaded = false;
+
+static void LoadModDlls() {
+    g_modDllsLoaded = true;
+    wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
+    wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
+    wchar_t mask[MAX_PATH]; _snwprintf(mask, MAX_PATH - 1, L"%s\\mods\\*.dll", dir);
+    WIN32_FIND_DATAW fd{};
+    HANDLE hf = FindFirstFileW(mask, &fd);
+    if (hf == INVALID_HANDLE_VALUE) { EgLog("mod: no dll mods"); return; }
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        std::wstring full = std::wstring(dir) + L"\\mods\\" + fd.cFileName;
+        HMODULE h = LoadLibraryW(full.c_str());
+        if (!h) { EgLog("mod: LoadLibrary fail %S", fd.cFileName); continue; }
+        EgModNameFn nameFn = (EgModNameFn)GetProcAddress(h, "EgModName");
+        EgModExecFn execFn = (EgModExecFn)GetProcAddress(h, "EgModExec");
+        if (!nameFn || !execFn) {
+            EgLog("mod: missing exports %S", fd.cFileName);
+            FreeLibrary(h);
+            continue;
+        }
+        EgModDll m; m.name = nameFn(); m.h = h; m.exec = execFn;
+        EgLog("mod: loaded dll mod '%S' (%S)", m.name.c_str(), fd.cFileName);
+        g_modDlls.push_back(m);
+    } while (FindNextFileW(hf, &fd));
+    FindClose(hf);
+}
+static void EnsureModDlls() { if (!g_modDllsLoaded) LoadModDlls(); }
+
+bool EgCmdModList(std::string& out) {
+    EnsureModDlls();
+    if (g_modDlls.empty()) { out = "(no dll mods in mods\\*.dll)"; return true; }
+    for (auto& m : g_modDlls) out += EgWideToUtf8(m.name.c_str()) + "\r\n";
+    return true;
+}
+bool EgCmdModExec(const std::string& modName, const std::string& payload, std::string& out) {
+    EnsureModDlls();
+    EgModDll* m = NULL;
+    for (auto& d : g_modDlls)
+        if (_wcsicmp(d.name.c_str(), EgUtf8ToWide(modName).c_str()) == 0) { m = &d; break; }
+    if (!m) { out = "ERR:nosuchmod"; return false; }
+    // payload: "宏\x1F参数1\x1F参数2..."（UTF-8）
+    std::vector<std::wstring> fields;
+    {
+        std::string cur;
+        for (char c : payload) {
+            if (c == '\x1F') { fields.push_back(EgUtf8ToWide(cur)); cur.clear(); }
+            else cur += c;
+        }
+        fields.push_back(EgUtf8ToWide(cur));
+    }
+    std::wstring macro = fields.empty() ? L"" : fields[0];
+    std::vector<const wchar_t*> argv;
+    for (size_t i = 1; i < fields.size(); i++) argv.push_back(fields[i].c_str());
+    char buf[8192] = "";
+    EgLog("mod: exec '%S' '%S' argc=%d", m->name.c_str(), macro.c_str(), (int)argv.size());
+    int r = m->exec(macro.c_str(), (int)argv.size(), argv.data(), &g_modApi, buf, sizeof(buf));
+    EgLog("mod: exec done r=%d out=%.40s", r, buf);
+    out = buf;
+    return r != 0;
 }
