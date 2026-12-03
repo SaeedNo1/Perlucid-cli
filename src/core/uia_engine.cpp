@@ -53,6 +53,9 @@ static IUIAutomationTreeWalker* g_walker = nullptr;
 
 bool EgEngineInit() {
     if (g_uia) return true;
+    // DPI-aware：UIA 矩形/物理坐标/SendInput 全部按物理像素工作。
+    // 不声明的话（如系统缩放 125%）SendInput 绝对坐标会被系统二次缩放，clickat 落点系统性偏移
+    SetProcessDPIAware();
     HRESULT hr = CoCreateInstance(CLSID_CUIAutomation, NULL, CLSCTX_INPROC_SERVER,
                                   IID_IUIAutomation, (void**)&g_uia);
     if (FAILED(hr) || !g_uia) { EgLog("CoCreateInstance CUIAutomation failed hr=0x%08X", hr); return false; }

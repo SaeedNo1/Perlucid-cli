@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 #include "eg_ipc.h"
+#include "eg_remote.h" // 远控 wire 协议（含 winsock2，须在 LEAN_AND_MEAN 下）
 
 // ---------------- 控制台 UTF-16 输入输出 ----------------
 static bool g_stdoutIsConsole = true;
@@ -324,6 +325,82 @@ static void PrintAgentIntro() {
     CloseHandle(f);
 }
 
+// ---------------- 远控传输层（g_remoteSock 非空时，SendRequest 走 TCP 而非命名管道）----------------
+// 设计：远控模式复用全部既有命令解析（ParseAndRun），只是把"发给本机引擎管道"换成
+// "发给被控端远控守护进程"，命令分类/审计/告示全在被控端完成，本端零额外敏感行为。
+static SOCKET g_remoteSock = INVALID_SOCKET;
+
+static void WsaOnce() {
+    static bool done = false;
+    if (done) return;
+    WSADATA d{};
+    WSAStartup(MAKEWORD(2, 2), &d);
+    done = true;
+}
+
+static bool RemoteSendOnce(const EgRequest& req, std::string& resp, bool& ok) {
+    if (!EgFrameSend(g_remoteSock, &req, sizeof(req))) {
+        PrintW(L"[ERROR] 远控连接中断\r\n");
+        return false;
+    }
+    std::vector<char> frame;
+    if (!EgFrameRecv(g_remoteSock, frame, 8u << 20)) {
+        PrintW(L"[ERROR] 远控连接中断\r\n");
+        return false;
+    }
+    ok = !frame.empty() && frame[0] == '\x02';
+    resp.assign(frame.begin() + 1, frame.end());
+    return true;
+}
+
+// CDP 本地直调的远控替代：把 fnName+参数映射回引擎 EG_CMD_CDP* 管道命令（在被控端执行）
+static bool CdpRemoteTransmit(const char* fnName, const char* a, const char* b, std::string& out) {
+    EgRequest req{};
+    req.magic = EG_REQ_MAGIC;
+    strncpy(req.path, "~", sizeof(req.path) - 1);
+    if (strcmp(fnName, "EgCdpCall") == 0) {           // a=url匹配 b=js代码
+        strncpy(req.cmd, EG_CMD_CDP, 23);
+        strncpy(req.arg1, a, sizeof(req.arg1) - 1);
+        strncpy(req.extra, b, sizeof(req.extra) - 1);
+    }
+    else if (strcmp(fnName, "EgCdpFileCall") == 0) {  // a=js文件 b=url匹配
+        strncpy(req.cmd, EG_CMD_CDPF, 23);
+        strncpy(req.arg1, a, sizeof(req.arg1) - 1);
+        strncpy(req.arg2, b, sizeof(req.arg2) - 1);
+    }
+    else if (strcmp(fnName, "EgCdpShotCall") == 0) {  // a=保存路径 b=url匹配
+        strncpy(req.cmd, EG_CMD_CDPSHOT, 23);
+        strncpy(req.arg1, a, sizeof(req.arg1) - 1);
+        strncpy(req.arg2, b, sizeof(req.arg2) - 1);
+    }
+    else if (strcmp(fnName, "EgCdpClickCall") == 0) { // a=选择器|x,y b=url匹配
+        strncpy(req.cmd, EG_CMD_CDPCLICK, 23);
+        strncpy(req.arg1, a, sizeof(req.arg1) - 1);
+        strncpy(req.arg2, b, sizeof(req.arg2) - 1);
+    }
+    else if (strcmp(fnName, "EgCdpFindCall") == 0) {
+        strncpy(req.cmd, EG_CMD_CDPFIND, 23);
+        strncpy(req.arg1, a, sizeof(req.arg1) - 1);
+        strncpy(req.arg2, b, sizeof(req.arg2) - 1);
+    }
+    else if (strcmp(fnName, "EgCdpTextCall") == 0) {
+        strncpy(req.cmd, EG_CMD_CDPTEXT, 23);
+        strncpy(req.arg1, a, sizeof(req.arg1) - 1);
+        strncpy(req.arg2, b, sizeof(req.arg2) - 1);
+    }
+    else if (strcmp(fnName, "EgCdpTabsCall") == 0) {
+        strncpy(req.cmd, EG_CMD_CDPTABS, 23);
+    }
+    else if (strcmp(fnName, "EgCdpActivateCall") == 0) {
+        strncpy(req.cmd, EG_CMD_CDPACT, 23);
+        strncpy(req.arg1, a, sizeof(req.arg1) - 1);
+    }
+    else { PrintW(L"[ERROR] 远控模式不支持该 CDP 导出\r\n"); return false; }
+    bool ok = false;
+    if (!RemoteSendOnce(req, out, ok)) return false;
+    return ok;
+}
+
 static bool TrySendOnce(const EgRequest& req, std::string& resp, bool& ok,
                         int maxAttempts, DWORD delayMs) {
     // 多次重试，容忍引擎处理间隙的管道重建竞态
@@ -350,6 +427,8 @@ static bool TrySendOnce(const EgRequest& req, std::string& resp, bool& ok,
 }
 
 static bool SendRequest(const EgRequest& req, std::string& resp, bool& ok) {
+    // 远控模式：请求经 TCP 发往被控端守护进程（分类/审计/告示在被控端完成）
+    if (g_remoteSock != INVALID_SOCKET) return RemoteSendOnce(req, resp, ok);
     if (TrySendOnce(req, resp, ok, 8, 150)) return true;
     // 引擎不可达：自动以当前用户拉起（无 UAC）后重试一轮
     if (!g_autoSpawnEngine) return false;
@@ -361,6 +440,8 @@ static bool SendRequest(const EgRequest& req, std::string& resp, bool& ok) {
 // ---------------- CDP 本地直调（浏览器属用户会话，不走 SYSTEM 服务网络） ----------------
 typedef int (__cdecl *CdpFn2)(const char*, const char*, char*, int);
 static bool CdpLocal(const char* fnName, const char* a, const char* b, std::string& out) {
+    // 远控模式：CDP 在被控端引擎执行（映射回 EG_CMD_CDP* 管道命令）
+    if (g_remoteSock != INVALID_SOCKET) return CdpRemoteTransmit(fnName, a, b, out);
     wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
     wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
     wchar_t dll[MAX_PATH]; _snwprintf(dll, MAX_PATH - 1, L"%s\\easygui_core.dll", dir);
@@ -441,6 +522,368 @@ static void RemoveDirFromUserPath() {
 }
 
 // ---------------- 顶层管理命令 ----------------
+// ---------------- 远控命令族（set password / remote list|serve|<ip>）----------------
+// 知情同意设计：所有敏感行为（认证/分类/审计/告示/结束控制按钮）都在被控端可见，
+// 控制端只做"连上去、发命令、打印结果"，本端不隐藏任何东西。
+static bool ParseAndRun(const std::wstring& line, const std::string& path, std::string* activateName);
+
+static std::wstring RemoteU8ToW(const std::string& s) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), NULL, 0);
+    std::wstring w(n, 0);
+    if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), &w[0], n);
+    return w;
+}
+
+// ---- set password 的 confirm 告示：弹出对话框要求重输，不一致抛错 ----
+static std::wstring g_confirmResult;
+static bool g_confirmDone = false;
+static LRESULT CALLBACK ConfirmWndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+    switch (m) {
+    case WM_COMMAND:
+        if (HIWORD(wp) == BN_CLICKED && (LOWORD(wp) == 1 || LOWORD(wp) == IDCANCEL)) {
+            if (LOWORD(wp) == 1) {
+                wchar_t buf[256] = L"";
+                GetDlgItemTextW(h, 2, buf, 255);
+                g_confirmResult = buf;
+            }
+            g_confirmDone = true;
+            DestroyWindow(h);
+            return 0;
+        }
+        break;
+    case WM_CLOSE:
+        g_confirmDone = true;
+        DestroyWindow(h);
+        return 0;
+    case WM_DESTROY:
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(h, m, wp, lp);
+}
+static std::wstring ConfirmPasswordDialog() {
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = ConfirmWndProc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+    wc.lpszClassName = L"EasyGUIConfirmPwd";
+    RegisterClassW(&wc);
+    g_confirmResult.clear();
+    g_confirmDone = false;
+    HWND h = CreateWindowExW(WS_EX_TOPMOST, L"EasyGUIConfirmPwd", L"EasyGUI 远控密码确认",
+                             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+                             GetSystemMetrics(SM_CXSCREEN) / 2 - 170,
+                             GetSystemMetrics(SM_CYSCREEN) / 2 - 90, 340, 150,
+                             NULL, NULL, GetModuleHandleW(NULL), NULL);
+    HWND label = CreateWindowExW(0, L"STATIC", L"为防止误设，请再次输入同一密码：",
+                                 WS_CHILD | WS_VISIBLE, 16, 14, 300, 20, h, NULL, NULL, NULL);
+    HWND edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+                                WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL,
+                                16, 44, 300, 26, h, (HMENU)2, NULL, NULL);
+    HWND ok = CreateWindowExW(0, L"BUTTON", L"确认",
+                              WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+                              16, 82, 300, 32, h, (HMENU)1, NULL, NULL);
+    SendMessageW(label, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
+    SendMessageW(edit, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
+    SendMessageW(ok, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
+    ShowWindow(h, SW_SHOW);
+    SetForegroundWindow(h);
+    SetFocus(edit); // 直达输入框（被控者免点一次）
+    MSG m;
+    while (!g_confirmDone && GetMessageW(&m, NULL, 0, 0) > 0) {
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+    }
+    return g_confirmResult;
+}
+
+// ---- easygui set password "****" ----
+static int CmdSetPassword(const wchar_t* pwd) {
+    std::wstring pw = pwd ? pwd : L"";
+    if (pw.empty()) { PrintW(L"[ERROR] 用法: easygui set password \"****\"\r\n"); return 1; }
+    if (pw.size() > 128) { PrintW(L"[ERROR] 密码过长（≤128 字符）\r\n"); return 1; }
+    // confirm 告示：弹出对话框重输，不一致抛错（用户明确要求）
+    std::wstring again = ConfirmPasswordDialog();
+    if (again.empty()) { PrintW(L"[ERROR] 确认框未完成输入，密码未设置\r\n"); return 1; }
+    if (again != pw) { PrintW(L"[ERROR] 两次输入不一致，密码未设置\r\n"); return 1; }
+    // 写 bin\remote\auth.dat：salt(16B随机) + H = SHA256(utf8密码 || salt)，不存明文
+    wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
+    wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
+    std::wstring remoteDir = std::wstring(dir) + L"\\remote";
+    CreateDirectoryW(remoteDir.c_str(), NULL);
+    std::wstring authPath = remoteDir + L"\\auth.dat";
+    BYTE salt[16], hash[32];
+    HCRYPTPROV hp = 0;
+    if (!CryptAcquireContextW(&hp, NULL, NULL, PROV_RSA_AES, CRYPT_VERIFYCONTEXT) ||
+        !CryptGenRandom(hp, 16, salt)) {
+        PrintW(L"[ERROR] 随机数生成失败\r\n");
+        return 1;
+    }
+    CryptReleaseContext(hp, 0);
+    std::string pwdU = WtoU(pw);
+    std::vector<BYTE> cat(pwdU.begin(), pwdU.end());
+    cat.insert(cat.end(), salt, salt + 16);
+    if (!EgSha256(cat.data(), cat.size(), hash)) { PrintW(L"[ERROR] SHA-256 计算失败\r\n"); return 1; }
+    std::string line = EgHexEncode(salt, 16) + ":" + EgHexEncode(hash, 32);
+    HANDLE f = CreateFileW(authPath.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) { PrintW(L"[ERROR] 写入 auth.dat 失败\r\n"); return 1; }
+    DWORD wr = 0;
+    WriteFile(f, line.data(), (DWORD)line.size(), &wr, NULL);
+    CloseHandle(f);
+    PrintW(L"[OK] 远控密码已设置（bin\\remote\\auth.dat，仅存 salt+hash 不存明文）\r\n");
+    PrintW(L"提示: 运行 easygui remote serve [--lan] [--shell] 启动守护进程\r\n");
+    return 0;
+}
+
+// ---- easygui remote list：收 UDP beacon（2.5s），列内网已开启远控的主机 ----
+static int CmdRemoteList() {
+    WsaOnce();
+    SOCKET udp = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (udp == INVALID_SOCKET) { PrintW(L"[ERROR] UDP socket 创建失败\r\n"); return 1; }
+    BOOL reuse = TRUE;
+    setsockopt(udp, SOL_SOCKET, SO_REUSEADDR, (const char*)&reuse, sizeof(reuse));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(EG_REMOTE_UDP_PORT);
+    addr.sin_addr.s_addr = INADDR_ANY;
+    if (bind(udp, (sockaddr*)&addr, sizeof(addr)) != 0) {
+        PrintW(L"[ERROR] UDP 3778 绑定失败\r\n");
+        closesocket(udp);
+        return 1;
+    }
+    PrintW(L"正在发现内网 EasyGUI 远控主机（6s，覆盖一个 beacon 周期）...\r\n\r\n");
+    PrintW(L"IP 地址            主机名              TCP端口  密码   shell\r\n");
+    PrintW(L"-----------------------------------------------------------------\r\n");
+    char buf[512];
+    int found = 0;
+    DWORD start = GetTickCount();
+    while (GetTickCount() - start < 6000) {
+        fd_set rs;
+        FD_ZERO(&rs);
+        FD_SET(udp, &rs);
+        timeval tv{ 0, 300000 }; // 300ms 分片轮询，总窗口 2.5s
+        if (select(0, &rs, NULL, NULL, &tv) <= 0) continue;
+        sockaddr_in from{}; int flen = sizeof(from);
+        int r = recvfrom(udp, buf, 511, 0, (sockaddr*)&from, &flen);
+        if (r <= 0) continue;
+        buf[r] = 0;
+        if (strncmp(buf, EG_REMOTE_BANNER "|", strlen(EG_REMOTE_BANNER) + 1) != 0) continue;
+        char ip[64] = "";
+        InetNtopA(AF_INET, &from.sin_addr, ip, 63);
+        // 按 IP 去重（同一主机 5s 一次 beacon）
+        struct BeaconSeen { char ip[64]; };
+        static BeaconSeen seen[64];
+        static int seenN = 0;
+        bool dup = false;
+        for (int i = 0; i < seenN; i++)
+            if (strcmp(seen[i].ip, ip) == 0) { dup = true; break; }
+        if (dup) continue;
+        if (seenN < 64) { strncpy(seen[seenN].ip, ip, 63); seenN++; }
+        // 解析: banner|host|port|pw=x|shell=y
+        char* p = buf + strlen(EG_REMOTE_BANNER) + 1;
+        char* host = p; char* q = strchr(p, '|'); if (!q) continue; *q = 0; p = q + 1;
+        char* port = p; q = strchr(p, '|'); if (!q) continue; *q = 0; p = q + 1;
+        bool pw = strstr(p, "pw=1") != NULL;
+        bool sh = strstr(p, "shell=1") != NULL;
+        int hn = MultiByteToWideChar(CP_UTF8, 0, host, -1, NULL, 0);
+        std::wstring hostW(hn, 0);
+        if (hn > 0) MultiByteToWideChar(CP_UTF8, 0, host, -1, &hostW[0], hn);
+        int in = MultiByteToWideChar(CP_UTF8, 0, ip, -1, NULL, 0);
+        std::wstring ipW(in, 0);
+        if (in > 0) MultiByteToWideChar(CP_UTF8, 0, ip, -1, &ipW[0], in);
+        int pn = MultiByteToWideChar(CP_UTF8, 0, port, -1, NULL, 0);
+        std::wstring portW(pn, 0);
+        if (pn > 0) MultiByteToWideChar(CP_UTF8, 0, port, -1, &portW[0], pn);
+        wchar_t row[640];
+        _snwprintf(row, 639, L"%-18s %-19s %-8s %-6s %s\r\n",
+                   ipW.c_str(), hostW.c_str(), portW.c_str(), pw ? L"已设" : L"未设", sh ? L"开" : L"关");
+        PrintW(row);
+        found++;
+    }
+    if (!found) PrintW(L"（未发现主机——被控机需运行 easygui remote serve --lan）\r\n");
+    else PrintW(L"\r\n连接示例: easygui remote <IP> tree --password \"****\"\r\n");
+    closesocket(udp);
+    return 0;
+}
+
+// ---- easygui remote serve [--lan] [--shell]：拉起常驻守护进程 ----
+static int CmdRemoteServe(const std::vector<std::wstring>& opts) {
+    wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
+    wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
+    std::wstring exe = std::wstring(dir) + L"\\remote\\easygui_remote.exe";
+    if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        PrintW(L"[ERROR] 找不到 bin\\remote\\easygui_remote.exe（先运行 build.bat 构建）\r\n");
+        return 1;
+    }
+    // 已在运行检测（互斥体）
+    HANDLE m = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\EasyGUIRemoteMutex");
+    if (m) {
+        CloseHandle(m);
+        PrintW(L"[提示] 远控守护进程已在运行\r\n");
+        return 0;
+    }
+    std::wstring cmd = L"\"" + exe + L"\"";
+    for (auto& o : opts) { cmd += L" "; cmd += o; }
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(NULL, &cmd[0], NULL, NULL, FALSE,
+                        CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT,
+                        NULL, NULL, &si, &pi)) {
+        PrintW(L"[ERROR] 启动守护进程失败\r\n");
+        return 1;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    PrintW(L"[OK] 远控守护进程已启动（bin\\remote\\easygui_remote.exe）\r\n");
+    PrintW(L"被控者可见: 引擎绿光 + 每会话\"结束控制\"红按钮窗口 + audit.log 审计\r\n");
+    return 0;
+}
+
+// ---- TCP 握手 + 认证（挑战-响应：T = SHA256(H||nonce)，H = SHA256(pwd||salt)）----
+static bool RemoteConnect(const wchar_t* hostPort, const wchar_t* pwdW, const char* mode, std::wstring& err) {
+    WsaOnce();
+    std::wstring hp = hostPort;
+    WORD port = EG_REMOTE_TCP_PORT_DEFAULT;
+    size_t colon = hp.rfind(L':');
+    if (colon != std::wstring::npos && hp.find(L"//") == std::wstring::npos) {
+        port = (WORD)_wtoi(hp.c_str() + colon + 1);
+        hp = hp.substr(0, colon);
+    }
+    std::string host = WtoU(hp);
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) { err = L"socket 创建失败"; return false; }
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(port);
+    if (InetPtonA(AF_INET, host.c_str(), &a.sin_addr) != 1) {
+        // 主机名解析（beacon 里的主机名可直接用）
+        ADDRINFOA hints{};
+        hints.ai_family = AF_INET;
+        ADDRINFOA* res = NULL;
+        if (getaddrinfo(host.c_str(), NULL, &hints, &res) != 0 || !res) {
+            closesocket(s);
+            err = L"无法解析主机: " + hp;
+            return false;
+        }
+        a.sin_addr = ((sockaddr_in*)res->ai_addr)->sin_addr;
+        freeaddrinfo(res);
+    }
+    if (connect(s, (sockaddr*)&a, sizeof(a)) != 0) {
+        closesocket(s);
+        err = L"连接失败 " + hp + L":" + std::to_wstring(port);
+        return false;
+    }
+    // 1) 收挑战 banner + salt + nonce
+    std::vector<char> ch;
+    if (!EgFrameRecv(s, ch, 4096)) { closesocket(s); err = L"握手接收失败"; return false; }
+    std::string challenge(ch.data(), ch.size());
+    if (challenge.rfind(EG_REMOTE_BANNER " ", 0) != 0) {
+        closesocket(s);
+        err = L"对端不是 EasyGUI 远控服务";
+        return false;
+    }
+    size_t sp1 = challenge.find(' '), sp2 = challenge.find(' ', sp1 + 1);
+    if (sp1 == std::string::npos || sp2 == std::string::npos) {
+        closesocket(s); err = L"握手格式错误"; return false;
+    }
+    std::vector<BYTE> salt, nonce;
+    if (!EgHexDecode(challenge.substr(sp1 + 1, sp2 - sp1 - 1), salt) ||
+        !EgHexDecode(challenge.substr(sp2 + 1), nonce)) {
+        closesocket(s); err = L"握手格式错误"; return false;
+    }
+    // 2) 计算 T = SHA256(H || nonce)，H = SHA256(utf8密码 || salt)
+    std::string pwd = WtoU(pwdW);
+    std::vector<BYTE> cat(pwd.begin(), pwd.end());
+    cat.insert(cat.end(), salt.begin(), salt.end());
+    BYTE H[32], T[32];
+    EgSha256(cat.data(), cat.size(), H);
+    std::vector<BYTE> cat2(H, H + 32);
+    cat2.insert(cat2.end(), nonce.begin(), nonce.end());
+    EgSha256(cat2.data(), cat2.size(), T);
+    EgFrameSendText(s, EgHexEncode(T, 32));
+    // 3) 会话模式
+    EgFrameSendText(s, mode);
+    std::vector<char> resp;
+    if (!EgFrameRecv(s, resp, 4096)) { closesocket(s); err = L"认证应答接收失败"; return false; }
+    std::string r(resp.data(), resp.size());
+    if (r.rfind("OK", 0) != 0) {
+        closesocket(s);
+        err = RemoteU8ToW(r.rfind("ERR ", 0) == 0 ? r.substr(4) : r);
+        return false;
+    }
+    g_remoteSock = s;
+    return true;
+}
+
+// ---- easygui remote <ip[:端口]> <命令...> [--password "****"] ----
+static int CmdRemoteExec(const std::vector<std::wstring>& toks) {
+    // 提取 --password
+    std::wstring pwd;
+    std::vector<std::wstring> rest;
+    for (size_t k = 0; k < toks.size(); k++) {
+        if (LowerW(toks[k]) == L"--password") {
+            if (k + 1 >= toks.size()) { PrintW(L"[ERROR] --password 后需跟密码\r\n"); return 1; }
+            pwd = toks[++k];
+        }
+        else rest.push_back(toks[k]);
+    }
+    if (rest.empty() || pwd.empty()) {
+        PrintW(L"[ERROR] 用法: easygui remote <ip[:端口]> <命令...> --password \"****\"\r\n"
+               L"        easygui remote list\r\n"
+               L"        easygui remote serve [--lan] [--shell]\r\n"
+               L"        easygui remote <ip> shell \"命令\"   （需被控端 --shell 启动）\r\n");
+        return 1;
+    }
+    bool shellMode = false;
+    std::vector<std::wstring> cmdToks(rest.begin() + 1, rest.end());
+    if (!cmdToks.empty() && LowerW(cmdToks[0]) == L"shell") { shellMode = true; cmdToks.erase(cmdToks.begin()); }
+    std::wstring cmdline;
+    for (auto& t : cmdToks) {
+        if (!cmdline.empty()) cmdline += L" ";
+        if (t.find(L' ') != std::wstring::npos) { cmdline += L"\""; cmdline += t; cmdline += L"\""; }
+        else cmdline += t;
+    }
+    if (shellMode && cmdline.empty()) {
+        PrintW(L"[ERROR] 用法: easygui remote <ip> shell \"命令\"\r\n");
+        return 1;
+    }
+    std::wstring err;
+    if (!RemoteConnect(rest[0].c_str(), pwd.c_str(), shellMode ? "shell" : "auto", err)) {
+        PrintW(L"[ERROR] " + err + L"\r\n");
+        return 1;
+    }
+    int rc = 0;
+    if (shellMode) {
+        // 单条 shell 命令：帧发送 → 收结果
+        if (!EgFrameSendText(g_remoteSock, WtoU(cmdline))) {
+            PrintW(L"[ERROR] 远控连接中断\r\n");
+            rc = 1;
+        }
+        else {
+            std::vector<char> frame;
+            if (!EgFrameRecv(g_remoteSock, frame, 8u << 20)) {
+                PrintW(L"[ERROR] 远控连接中断\r\n");
+                rc = 1;
+            }
+            else {
+                bool ok = !frame.empty() && frame[0] == '\x02';
+                std::string out(frame.begin() + 1, frame.end());
+                PrintUtf8(out);
+                rc = ok ? 0 : 1;
+            }
+        }
+    }
+    else {
+        // auto 模式：复用全部既有命令解析（SendRequest 自动切换为远控传输）
+        bool runOk = ParseAndRun(cmdline, "~", nullptr);
+        rc = runOk ? 0 : 1;
+    }
+    closesocket(g_remoteSock);
+    g_remoteSock = INVALID_SOCKET;
+    return rc;
+}
+
 static void ShowHelp() {
     PrintW(
         L"EasyGUI-cli — 把 GUI 转成 CLI，供 agent 通过 cmd/PowerShell 操控界面\r\n"
@@ -479,6 +922,15 @@ static void ShowHelp() {
         L"  stop                               关闭引擎（绿光晕与虚拟光标随之消失）\r\n"
         L"  unlock                             强制解除会话锁（逃生通道）\r\n"
         L"  telluser \"markdown\"               在消息窗口向用户展示信息（# 标题 / - 列表 / **加粗** / `代码`，\\n 换行）\r\n"
+        L"\r\n"
+        L"局域网远控（知情同意设计：被控端全程可见绿光/告示，可一键\"结束控制\"）:\r\n"
+        L"  set password \"****\"               设置远控密码（弹出确认框重输，不一致报错）\r\n"
+        L"  remote list                       发现内网中已开启远控的主机（6s，UDP beacon）\r\n"
+        L"  remote serve [--lan] [--shell]    启动本机远控守护进程（默认仅本机 127.0.0.1 可连）\r\n"
+        L"  remote <ip[:端口]> <命令...>       密码认证后转发命令到被控端引擎执行\r\n"
+        L"      [--password \"****\"]           例: remote 192.168.1.5 tree --password \"abc\"\r\n"
+        L"  remote <ip> shell \"命令\"           在被控端执行 cmd 命令（需守护进程以 --shell 启动）\r\n"
+        L"                                    （观察/操控/shell 三档均需密码）\r\n"
         L"\r\n"
         L"会话锁: 同一时刻只允许一个会话操控（防多 agent 抢夺）；命令执行期间持锁，\r\n"
         L"  撞锁返回报错；锁空闲 180s 自动过期，stop/unlock 立即释放。\r\n"
@@ -1207,6 +1659,32 @@ static bool ParseAndRun(const std::wstring& line, const std::string& path, std::
             else PrintW(L"[ERROR] 用法: cdptype \"文本\" [\"css选择器\"] [url匹配子串]\r\n");
             return false;
         }
+        std::string ra = WtoU(rest[0]);
+        std::string rb = WtoU(rest[1]);
+        std::string rc = rest.size() >= 3 ? WtoU(JoinTail(rest, 2)) : "";
+        if (g_remoteSock != INVALID_SOCKET) {
+            // 远控：三参 CDP 走引擎管道命令（cdpdrag: arg1=起点 arg2=终点 extra=url匹配；
+            // cdptype: extra=文本 arg1=选择器 arg2=url匹配）
+            EgRequest req{};
+            req.magic = EG_REQ_MAGIC;
+            strncpy(req.path, "~", sizeof(req.path) - 1);
+            if (c0 == L"cdpdrag") {
+                strncpy(req.cmd, EG_CMD_CDPDRAG, 23);
+                strncpy(req.arg1, ra.c_str(), sizeof(req.arg1) - 1);
+                strncpy(req.arg2, rb.c_str(), sizeof(req.arg2) - 1);
+                strncpy(req.extra, rc.c_str(), sizeof(req.extra) - 1);
+            }
+            else {
+                strncpy(req.cmd, EG_CMD_CDPTYPE, 23);
+                strncpy(req.extra, ra.c_str(), sizeof(req.extra) - 1);
+                strncpy(req.arg1, rb.c_str(), sizeof(req.arg1) - 1);
+                strncpy(req.arg2, rc.c_str(), sizeof(req.arg2) - 1);
+            }
+            std::string out; bool ok = false;
+            ok = RemoteSendOnce(req, out, ok);
+            PrintUtf8(out);
+            return ok;
+        }
         wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
         wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
         wchar_t dll[MAX_PATH]; _snwprintf(dll, MAX_PATH - 1, L"%s\\easygui_core.dll", dir);
@@ -1743,6 +2221,28 @@ int wmain(int argc, wchar_t** argv) {
             }
             PrintW(L"[OK] 已卸载（移除登录自启 + 停止用户态引擎）\r\n");
             return 0;
+        }
+        if (a1 == L"set") {
+            // set password "****" —— confirm 告示重输，不一致抛错
+            if (argc >= 3 && LowerW(argv[2]) == L"password")
+                return CmdSetPassword(argc >= 4 ? argv[3] : L"");
+            PrintW(L"[ERROR] 用法: easygui set password \"****\"\r\n");
+            return 1;
+        }
+        if (a1 == L"remote") {
+            // 远控命令族：list / serve / <ip> <命令...>
+            std::vector<std::wstring> rt;
+            for (int k = 2; k < argc; k++) rt.push_back(argv[k]);
+            if (rt.empty()) {
+                PrintW(L"[ERROR] 用法: easygui remote list | serve [--lan] [--shell] | <ip[:端口]> <命令...> --password \"****\"\r\n");
+                return 1;
+            }
+            if (LowerW(rt[0]) == L"list") return CmdRemoteList();
+            if (LowerW(rt[0]) == L"serve") {
+                std::vector<std::wstring> opts(rt.begin() + 1, rt.end());
+                return CmdRemoteServe(opts);
+            }
+            return CmdRemoteExec(rt);
         }
         if (a1 == L"--console") {
             // 引擎测试模式（当前用户，非 SYSTEM）

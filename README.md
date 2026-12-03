@@ -117,6 +117,36 @@ easygui_engine.exe + easygui_core.dll (user-mode UIA engine)
 - The engine runs unprivileged with no elevation surface; UAC prompts live on the secure desktop and cannot be automated (let the user click those)
 - Pipe ACL is narrowed to the current user SID; the session lock prevents concurrent agents from interfering
 
+## LAN Remote Control (informed-consent design)
+
+Control another machine on the LAN through the same command surface. **Nothing is hidden from the controlled user**: the engine green glow appears the moment a session authenticates, every session pops a topmost window with a red **结束控制 (End Control)** button the user can press to kill the session instantly, every command is classified (observe/control) and written to an audit log, and shell access is off by default with an on-screen warning.
+
+```powershell
+# On the machine being controlled:
+easygui set password "****"    # pops a confirm dialog asking to retype; mismatch = error
+easygui remote serve --lan     # daemon (bin\remote\easygui_remote.exe); add --shell to allow shell class
+                               # default binds 127.0.0.1 only; --lan binds 0.0.0.0 and broadcasts a UDP beacon
+
+# On the controller:
+easygui remote list                                  # discover LAN hosts (UDP beacon, 6s)
+easygui remote 192.168.1.5 tree --password "****"    # same commands as local, executed on the remote engine
+easygui remote 192.168.1.5 shell "dir" --password "****"   # cmd on the remote side (daemon needs --shell)
+```
+
+Architecture — sensitive behavior is deliberately split so no single process accumulates a trojan-like profile:
+
+```
+controller CLI ──TCP 3779 (challenge-response auth, nonce anti-replay)──▶
+  easygui_remote.exe (daemon, network face only: auth / classify / audit / forward)
+      ── named pipe \\.\pipe\EasyGUI (protocol untouched) ──▶ easygui_engine.exe (execution face, green glow)
+```
+
+- Password stored as salt+SHA-256 hash in `bin\remote\auth.dat` (never plaintext); every connection re-reads it, so setting a password takes effect live
+- Commands classified per call: `observe` (read-only: windows/tree/snap/…) vs `control` (click/send/setval/…) — unknown commands rejected; all logged to `bin\remote\audit.log`
+- Engine is spawned by the daemon only after a successful auth (green glow = informed consent)
+- Shell jobs run in a Job Object: the 结束控制 button (or a 120s timeout) kills the whole process tree
+- UDP beacon on port 3778 every 5s (`--lan` only) for `remote list` discovery
+
 ## Mods
 
 Two mod types — both loaded from the `mods\` directory next to the exe:
