@@ -534,84 +534,83 @@ static std::wstring RemoteU8ToW(const std::string& s) {
     return w;
 }
 
-// ---- set password 的 confirm 告示：弹出对话框要求重输，不一致抛错 ----
-static std::wstring g_confirmResult;
-static bool g_confirmDone = false;
-static LRESULT CALLBACK ConfirmWndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
-    switch (m) {
-    case WM_COMMAND:
-        if (HIWORD(wp) == BN_CLICKED && (LOWORD(wp) == 1 || LOWORD(wp) == IDCANCEL)) {
-            if (LOWORD(wp) == 1) {
-                wchar_t buf[256] = L"";
-                GetDlgItemTextW(h, 2, buf, 255);
-                g_confirmResult = buf;
-            }
-            g_confirmDone = true;
-            DestroyWindow(h);
-            return 0;
-        }
-        break;
-    case WM_CLOSE:
-        g_confirmDone = true;
-        DestroyWindow(h);
-        return 0;
-    case WM_DESTROY:
-        PostQuitMessage(0);
-        return 0;
+// ---- set password 纯 CLI 交互：控制台读行（真实控制台隐藏回显；管道重定向则普通读行）----
+static std::wstring CliReadLine(const wchar_t* prompt, bool hide) {
+    PrintW(prompt);
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD mode = 0;
+    if (GetConsoleMode(in, &mode)) {
+        if (hide) SetConsoleMode(in, (mode & ~ENABLE_ECHO_INPUT) | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT);
+        wchar_t w[257] = L""; DWORD rd = 0;
+        bool ok = ReadConsoleW(in, w, 256, &rd, NULL) != 0;
+        if (hide) SetConsoleMode(in, mode);
+        PrintW(L"\r\n");
+        if (!ok) return L"";
+        w[rd] = 0;
+        std::wstring s(w);
+        while (!s.empty() && (s.back() == L'\r' || s.back() == L'\n')) s.pop_back();
+        return s;
     }
-    return DefWindowProcW(h, m, wp, lp);
-}
-static std::wstring ConfirmPasswordDialog() {
-    WNDCLASSW wc{};
-    wc.lpfnWndProc = ConfirmWndProc;
-    wc.hInstance = GetModuleHandleW(NULL);
-    wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
-    wc.lpszClassName = L"EasyGUIConfirmPwd";
-    RegisterClassW(&wc);
-    g_confirmResult.clear();
-    g_confirmDone = false;
-    HWND h = CreateWindowExW(WS_EX_TOPMOST, L"EasyGUIConfirmPwd", L"EasyGUI 远控密码确认",
-                             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-                             GetSystemMetrics(SM_CXSCREEN) / 2 - 170,
-                             GetSystemMetrics(SM_CYSCREEN) / 2 - 90, 340, 150,
-                             NULL, NULL, GetModuleHandleW(NULL), NULL);
-    HWND label = CreateWindowExW(0, L"STATIC", L"为防止误设，请再次输入同一密码：",
-                                 WS_CHILD | WS_VISIBLE, 16, 14, 300, 20, h, NULL, NULL, NULL);
-    HWND edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-                                WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL,
-                                16, 44, 300, 26, h, (HMENU)2, NULL, NULL);
-    HWND ok = CreateWindowExW(0, L"BUTTON", L"确认",
-                              WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-                              16, 82, 300, 32, h, (HMENU)1, NULL, NULL);
-    SendMessageW(label, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
-    SendMessageW(edit, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
-    SendMessageW(ok, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
-    ShowWindow(h, SW_SHOW);
-    SetForegroundWindow(h);
-    SetFocus(edit); // 直达输入框（被控者免点一次）
-    MSG m;
-    while (!g_confirmDone && GetMessageW(&m, NULL, 0, 0) > 0) {
-        TranslateMessage(&m);
-        DispatchMessageW(&m);
+    // 重定向 stdin：按字节读行
+    std::string line;
+    char c = 0; DWORD rd = 0;
+    while (ReadFile(in, &c, 1, &rd, NULL) && rd == 1 && c != '\n') {
+        if (c != '\r') line.push_back(c);
+        if (line.size() >= 200) break;
     }
-    return g_confirmResult;
+    PrintW(L"\r\n");
+    return RemoteU8ToW(line);
 }
 
-// ---- easygui set password "****" ----
+// 读 auth.dat（"salthex:Hhex"）用于改密码时验证当前密码
+static bool CliReadAuth(const std::wstring& authPath, std::vector<BYTE>& salt, std::vector<BYTE>& hash) {
+    HANDLE f = CreateFileW(authPath.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    char buf[256] = ""; DWORD rd = 0;
+    bool ok = ReadFile(f, buf, 255, &rd, NULL) && rd > 0;
+    CloseHandle(f);
+    if (!ok) return false;
+    buf[rd] = 0;
+    char* colon = strchr(buf, ':');
+    if (!colon) return false;
+    *colon = 0;
+    std::vector<BYTE> hs;
+    if (!EgHexDecode(buf, salt) || !EgHexDecode(colon + 1, hs)) return false;
+    hash = hs;
+    return salt.size() == 16 && hash.size() == 32;
+}
+
+// ---- easygui set password "****"（纯 CLI：改密码验证当前密码 + 重输确认，不弹任何窗口）----
 static int CmdSetPassword(const wchar_t* pwd) {
     std::wstring pw = pwd ? pwd : L"";
-    if (pw.empty()) { PrintW(L"[ERROR] 用法: easygui set password \"****\"\r\n"); return 1; }
-    if (pw.size() > 128) { PrintW(L"[ERROR] 密码过长（≤128 字符）\r\n"); return 1; }
-    // confirm 告示：弹出对话框重输，不一致抛错（用户明确要求）
-    std::wstring again = ConfirmPasswordDialog();
-    if (again.empty()) { PrintW(L"[ERROR] 确认框未完成输入，密码未设置\r\n"); return 1; }
-    if (again != pw) { PrintW(L"[ERROR] 两次输入不一致，密码未设置\r\n"); return 1; }
-    // 写 bin\remote\auth.dat：salt(16B随机) + H = SHA256(utf8密码 || salt)，不存明文
     wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
     wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
     std::wstring remoteDir = std::wstring(dir) + L"\\remote";
     CreateDirectoryW(remoteDir.c_str(), NULL);
     std::wstring authPath = remoteDir + L"\\auth.dat";
+    // 改密码场景：先验证当前密码（防本机他人悄悄改掉远控密码架空"结束控制"机制）
+    std::vector<BYTE> oldSalt, oldHash;
+    bool hasOld = CliReadAuth(authPath, oldSalt, oldHash);
+    if (hasOld) {
+        std::wstring old = CliReadLine(L"输入当前密码（修改需验证）: ", true);
+        std::string oldU = WtoU(old);
+        std::vector<BYTE> cat(oldU.begin(), oldU.end());
+        cat.insert(cat.end(), oldSalt.begin(), oldSalt.end());
+        BYTE h[32];
+        EgSha256(cat.data(), cat.size(), h);
+        if (EgHexEncode(h, 32) != EgHexEncode(oldHash.data(), 32)) {
+            PrintW(L"[ERROR] 当前密码错误，未修改\r\n");
+            return 1;
+        }
+    }
+    if (pw.empty()) pw = CliReadLine(L"输入新密码: ", true);
+    if (pw.empty()) { PrintW(L"[ERROR] 未输入新密码\r\n"); return 1; }
+    if (pw.size() > 128) { PrintW(L"[ERROR] 密码过长（≤128 字符）\r\n"); return 1; }
+    // 重输确认（纯 CLI，隐藏回显），不一致抛错
+    std::wstring again = CliReadLine(L"再次输入新密码: ", true);
+    if (again.empty()) { PrintW(L"[ERROR] 未完成确认输入，密码未修改\r\n"); return 1; }
+    if (again != pw) { PrintW(L"[ERROR] 两次输入不一致，密码未修改\r\n"); return 1; }
+    // 写 bin\remote\auth.dat：salt(16B随机) + H = SHA256(utf8密码 || salt)，不存明文
     BYTE salt[16], hash[32];
     HCRYPTPROV hp = 0;
     if (!CryptAcquireContextW(&hp, NULL, NULL, PROV_RSA_AES, CRYPT_VERIFYCONTEXT) ||
@@ -630,7 +629,7 @@ static int CmdSetPassword(const wchar_t* pwd) {
     DWORD wr = 0;
     WriteFile(f, line.data(), (DWORD)line.size(), &wr, NULL);
     CloseHandle(f);
-    PrintW(L"[OK] 远控密码已设置（bin\\remote\\auth.dat，仅存 salt+hash 不存明文）\r\n");
+    PrintW(L"[OK] 远控密码已设置（bin\\remote\\auth.dat，仅存 salt+hash 不存明文；运行中守护进程即时生效）\r\n");
     PrintW(L"提示: 运行 easygui remote serve [--lan] [--shell] 启动守护进程\r\n");
     return 0;
 }
@@ -924,7 +923,7 @@ static void ShowHelp() {
         L"  telluser \"markdown\"               在消息窗口向用户展示信息（# 标题 / - 列表 / **加粗** / `代码`，\\n 换行）\r\n"
         L"\r\n"
         L"局域网远控（知情同意设计：被控端全程可见绿光/告示，可一键\"结束控制\"）:\r\n"
-        L"  set password \"****\"               设置远控密码（弹出确认框重输，不一致报错）\r\n"
+        L"  set password \"****\"               设置/修改远控密码（纯 CLI：改密码先验证当前密码，再隐藏回显重输，不一致报错）\r\n"
         L"  remote list                       发现内网中已开启远控的主机（6s，UDP beacon）\r\n"
         L"  remote serve [--lan] [--shell]    启动本机远控守护进程（默认仅本机 127.0.0.1 可连）\r\n"
         L"  remote <ip[:端口]> <命令...>       密码认证后转发命令到被控端引擎执行\r\n"

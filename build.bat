@@ -33,7 +33,6 @@ echo [5/5] remote\easygui_remote.exe ...
 if not exist "%OUTDIR%\remote" mkdir "%OUTDIR%\remote"
 %GCC% %CXXFLAGS% -o "%OUTDIR%\remote\easygui_remote.exe" "%~dp0src\remote\remote.cpp" ^
   %INC% -luser32 -lgdi32 -ladvapi32 -lshell32 -lws2_32 || exit /b 1
-
 echo.
 echo Build OK -^> %OUTDIR%
 endlocal

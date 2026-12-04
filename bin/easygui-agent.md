@@ -55,11 +55,11 @@ waitfor "窗口短名" → activate → tree 或 list element（发现元素）
 
 ## 局域网远控（知情同意设计）
 
-命令面与本地完全一致，只是执行点换到被控端引擎。被控端全程可见：认证成功即弹引擎绿光、每个会话有置顶"结束控制"红按钮（被控者一键断开）、逐条命令分类审计。
+命令面与本地完全一致，只是执行点换到被控端引擎。被控端全程可见：认证成功即弹引擎绿光、常驻共享告示窗（状态 + AI 消息日志 + 红色"结束控制"按钮一键终止全部会话）、逐条命令分类审计。
 
 ```powershell
 # 被控端
-easygui set password "****"        # 弹 confirm 对话框重输，不一致抛错（存 salt+hash，不存明文）
+easygui set password "****"        # 纯 CLI：改密码先验证当前密码，再隐藏回显重输，不一致抛错（存 salt+hash，不存明文）
 easygui remote serve --lan         # 启动守护进程 bin\remote\easygui_remote.exe（--shell 才允许 shell 类）
 # 控制端
 easygui remote list                # 发现内网主机（UDP beacon，6s）
@@ -67,4 +67,4 @@ easygui remote <ip> tree --password "****"          # 任意本地命令都可�
 easygui remote <ip> shell "dir" --password "****"   # 被控端 cmd（守护进程需 --shell 启动）
 ```
 
-注意：远控命令不走本地会话锁；`shell` 默认关闭且首条命令会在被控屏幕弹告示；审计日志在被控端 `bin\remote\audit.log`。
+注意：远控命令不走本地会话锁；`shell` 默认关闭且首条命令会在被控屏幕弹告示（15s 自动关闭）；远控 `telluser` 不弹引擎消息窗，直接显示在共享告示窗的 AI 日志里；审计日志在被控端 `bin\remote\audit.log`。

@@ -119,11 +119,11 @@ easygui_engine.exe + easygui_core.dll (user-mode UIA engine)
 
 ## LAN Remote Control (informed-consent design)
 
-Control another machine on the LAN through the same command surface. **Nothing is hidden from the controlled user**: the engine green glow appears the moment a session authenticates, every session pops a topmost window with a red **结束控制 (End Control)** button the user can press to kill the session instantly, every command is classified (observe/control) and written to an audit log, and shell access is off by default with an on-screen warning.
+Control another machine on the LAN through the same command surface. **Nothing is hidden from the controlled user**: the engine green glow appears the moment a session authenticates, the daemon keeps ONE persistent topmost window (status + AI message log + a red **结束控制 (End Control)** button that instantly kills all sessions), every command is classified (observe/control) and written to an audit log, and shell access is off by default with an on-screen warning.
 
 ```powershell
 # On the machine being controlled:
-easygui set password "****"    # pops a confirm dialog asking to retype; mismatch = error
+easygui set password "****"    # pure CLI: hidden-echo retype confirm; changing requires the current password
 easygui remote serve --lan     # daemon (bin\remote\easygui_remote.exe); add --shell to allow shell class
                                # default binds 127.0.0.1 only; --lan binds 0.0.0.0 and broadcasts a UDP beacon
 
@@ -141,11 +141,12 @@ controller CLI ──TCP 3779 (challenge-response auth, nonce anti-replay)──
       ── named pipe \\.\pipe\EasyGUI (protocol untouched) ──▶ easygui_engine.exe (execution face, green glow)
 ```
 
-- Password stored as salt+SHA-256 hash in `bin\remote\auth.dat` (never plaintext); every connection re-reads it, so setting a password takes effect live
+- Password stored as salt+SHA-256 hash in `bin\remote\auth.dat` (never plaintext); every connection re-reads it, so setting a password takes effect live; changing it requires the current password (verified CLI-side)
 - Commands classified per call: `observe` (read-only: windows/tree/snap/…) vs `control` (click/send/setval/…) — unknown commands rejected; all logged to `bin\remote\audit.log`
 - Engine is spawned by the daemon only after a successful auth (green glow = informed consent)
 - Shell jobs run in a Job Object: the 结束控制 button (or a 120s timeout) kills the whole process tree
 - UDP beacon on port 3778 every 5s (`--lan` only) for `remote list` discovery
+- Remote `telluser` messages are intercepted by the daemon and shown in the shared window's AI message log (the only GUI besides the end-control button); shell notices auto-dismiss after 15s
 
 ## Mods
 

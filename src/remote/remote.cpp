@@ -101,23 +101,28 @@ static bool SendToEngine(const EgRequest& req, std::string& out, bool& ok) {
     return false;
 }
 
-// ---------------- 会话控制窗（置顶 + 红色"结束控制"按钮，被控者的知情同意权）----------------
+// ---------------- 共享告示窗口（daemon 常驻唯一 GUI：状态 + AI 对话框 + 结束控制）----------------
+// 设计约定：GUI 只此一个窗口——远控状态、AI(telluser) 消息日志、"结束控制"红按钮共用；
+// 消息跨会话留存；被控者关掉窗口只是隐藏（下次有会话/消息自动恢复显示）
 struct SessionCtx {
     SOCKET sock;
     std::wstring ip;
     std::wstring modeText;   // 观察屏幕 / 操控屏幕 / shell
-    HANDLE uiExit;           // 会话结束 → UI 线程退出
-    HANDLE stopRequest;      // 结束控制按钮按下 → 会话线程终止
+    HANDLE stopRequest;      // 结束控制按下 → 会话线程终止
     HANDLE shellJob;         // 当前 shell 作业对象（结束控制时整树终止）
 };
 
+static CRITICAL_SECTION g_sessionsCS;
+static std::vector<SessionCtx*> g_sessions;  // 活跃会话（结束控制要全部终止）
+static HWND g_uiWnd = NULL;
+
 static HBRUSH g_redBrush = NULL;
-static void DrawRedButton(HDC dc, HWND btn) {
+static void DrawEndButton(HDC dc, HWND btn, bool active) {
     RECT rc; GetClientRect(btn, &rc);
     if (!g_redBrush) g_redBrush = CreateSolidBrush(RGB(200, 30, 30));
-    FillRect(dc, &rc, g_redBrush);
+    FillRect(dc, &rc, active ? g_redBrush : GetSysColorBrush(COLOR_BTNFACE));
     SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, RGB(255, 255, 255));
+    SetTextColor(dc, active ? RGB(255, 255, 255) : GetSysColor(COLOR_GRAYTEXT));
     wchar_t text[64] = L"";
     GetWindowTextW(btn, text, 63);
     HFONT old = (HFONT)SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
@@ -127,24 +132,57 @@ static void DrawRedButton(HDC dc, HWND btn) {
 
 static const wchar_t* const UI_CLASS = L"EasyGUIRemoteCtlWnd";
 static LRESULT CALLBACK UiWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    SessionCtx* c = (SessionCtx*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     switch (msg) {
     case WM_CREATE: {
-        CREATESTRUCTW* cs = (CREATESTRUCTW*)lp;
-        c = (SessionCtx*)cs->lpCreateParams;
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)c);
-        HWND label = CreateWindowExW(0, L"STATIC",
-            L"本机正在被远控（知情告示）",
-            WS_CHILD | WS_VISIBLE, 16, 14, 300, 22, hwnd, NULL, NULL, NULL);
-        SendMessageW(label, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
-        wchar_t info[256];
-        _snwprintf(info, 255, L"来源: %s\n模式: %s", c->ip.c_str(), c->modeText.c_str());
-        HWND info2 = CreateWindowExW(0, L"STATIC", info, WS_CHILD | WS_VISIBLE,
-                                     16, 44, 300, 56, hwnd, NULL, NULL, NULL);
-        SendMessageW(info2, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
+        HWND status = CreateWindowExW(0, L"STATIC",
+            L"远控守护进程运行中\n当前没有被远控会话",
+            WS_CHILD | WS_VISIBLE, 16, 12, 300, 36, hwnd, (HMENU)2, NULL, NULL);
+        SendMessageW(status, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
+        // AI 对话框：远控会话的 telluser 消息全部显示在这里（GUI 只此一个窗口，消息跨会话留存）
+        HWND msgs = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+                                    WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY |
+                                    ES_AUTOVSCROLL | WS_VSCROLL,
+                                    16, 54, 300, 290, hwnd, (HMENU)3, NULL, NULL);
+        SendMessageW(msgs, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
+        SendMessageW(msgs, EM_SETLIMITTEXT, 0x7FFFFFFF, 0);
         CreateWindowExW(0, L"BUTTON", L"结束控制",
                         WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-                        16, 108, 300, 40, hwnd, (HMENU)1, NULL, NULL);
+                        16, 352, 300, 40, hwnd, (HMENU)1, NULL, NULL);
+        SetTimer(hwnd, 1, 1000, NULL); // 1s 状态刷新
+        return 0;
+    }
+    case WM_TIMER:
+        if (wp == 1) {
+            // 状态行 + 按钮可用态刷新
+            EnterCriticalSection(&g_sessionsCS);
+            size_t n = g_sessions.size();
+            std::wstring latest;
+            if (n) latest = g_sessions.back()->ip + L"  " + g_sessions.back()->modeText;
+            LeaveCriticalSection(&g_sessionsCS);
+            wchar_t txt[256];
+            if (n) _snwprintf(txt, 255, L"本机正在被远控（知情告示）\n活跃会话 %zu 个 · 最新: %s", n, latest.c_str());
+            else    _snwprintf(txt, 255, L"远控守护进程运行中\n当前没有被远控会话");
+            SetDlgItemTextW(hwnd, 2, txt);
+            InvalidateRect(GetDlgItem(hwnd, 1), NULL, FALSE);
+            return 0;
+        }
+        break;
+    case WM_APP + 1: {
+        // 会话线程投递的 telluser 消息：追加到 AI 对话框（带时间戳）
+        wchar_t* text = (wchar_t*)wp;
+        if (text) {
+            HWND edit = GetDlgItem(hwnd, 3);
+            SYSTEMTIME st; GetLocalTime(&st);
+            wchar_t ts[40];
+            _snwprintf(ts, 39, L"[%02u:%02u:%02u] ", st.wHour, st.wMinute, st.wSecond);
+            int len = GetWindowTextLengthW(edit);
+            SendMessageW(edit, EM_SETSEL, len, len);
+            SendMessageW(edit, EM_REPLACESEL, FALSE, (LPARAM)ts);
+            SendMessageW(edit, EM_REPLACESEL, FALSE, (LPARAM)text);
+            SendMessageW(edit, EM_REPLACESEL, FALSE, (LPARAM)L"\r\n");
+            delete[] text;
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
         return 0;
     }
     case WM_CTLCOLORSTATIC: {
@@ -152,30 +190,41 @@ static LRESULT CALLBACK UiWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SetBkMode(dc, TRANSPARENT);
         return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
     }
-    case WM_DRAWITEM:
-        DrawRedButton(((DRAWITEMSTRUCT*)lp)->hDC, ((DRAWITEMSTRUCT*)lp)->hwndItem);
+    case WM_DRAWITEM: {
+        DRAWITEMSTRUCT* di = (DRAWITEMSTRUCT*)lp;
+        EnterCriticalSection(&g_sessionsCS);
+        bool active = !g_sessions.empty();
+        LeaveCriticalSection(&g_sessionsCS);
+        DrawEndButton(di->hDC, di->hwndItem, active);
         return TRUE;
+    }
     case WM_COMMAND:
-        if (LOWORD(wp) == 1 && c) {
-            // 被控者一键结束：断开 socket + 整树终止 shell 作业
-            SetEvent(c->stopRequest);
-            shutdown(c->sock, SD_BOTH);
-            if (c->shellJob) TerminateJobObject(c->shellJob, 1);
+        if (LOWORD(wp) == 1 && HIWORD(wp) == BN_CLICKED) {
+            // 被控者一键结束全部远控：断开 socket + 整树终止 shell 作业
+            EnterCriticalSection(&g_sessionsCS);
+            std::vector<SessionCtx*> list = g_sessions;
+            LeaveCriticalSection(&g_sessionsCS);
+            for (SessionCtx* s : list) {
+                SetEvent(s->stopRequest);
+                shutdown(s->sock, SD_BOTH);
+                if (s->shellJob) TerminateJobObject(s->shellJob, 1);
+            }
             return 0;
         }
         break;
     case WM_CLOSE:
-        DestroyWindow(hwnd);
+        // 只允许隐藏（知情告示面不能被永久关掉），有会话/消息时自动恢复
+        ShowWindow(hwnd, SW_HIDE);
         return 0;
     case WM_DESTROY:
+        KillTimer(hwnd, 1);
         PostQuitMessage(0);
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-static DWORD WINAPI SessionUIThread(LPVOID param) {
-    SessionCtx* ctx = (SessionCtx*)param;
+static DWORD WINAPI RemoteUIThread(LPVOID) {
     WNDCLASSW wc{};
     wc.lpfnWndProc = UiWndProc;
     wc.hInstance = GetModuleHandleW(NULL);
@@ -184,25 +233,16 @@ static DWORD WINAPI SessionUIThread(LPVOID param) {
     RegisterClassW(&wc);
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    HWND hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, UI_CLASS, L"EasyGUI 远控",
-                                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-                                work.right - 356, work.bottom - 240, 340, 200,
-                                NULL, NULL, GetModuleHandleW(NULL), ctx);
-    ShowWindow(hwnd, SW_SHOWNOACTIVATE); // 不抢被控者焦点
-    for (;;) {
-        // 消息泵 + 监听会话结束事件
-        DWORD st = MsgWaitForMultipleObjects(1, &ctx->uiExit, FALSE, INFINITE, QS_ALLINPUT);
-        if (st == WAIT_OBJECT_0) break;
-        MSG m;
-        while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
-            if (m.message == WM_QUIT) goto done;
-            TranslateMessage(&m);
-            DispatchMessageW(&m);
-        }
+    g_uiWnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, UI_CLASS, L"EasyGUI 远控",
+                              WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+                              work.right - 356, work.bottom - 470, 340, 428,
+                              NULL, NULL, GetModuleHandleW(NULL), NULL);
+    ShowWindow(g_uiWnd, SW_SHOWNOACTIVATE); // 不抢被控者焦点
+    MSG m;
+    while (GetMessageW(&m, NULL, 0, 0) > 0) {
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
     }
-done:
-    DestroyWindow(hwnd);
-    delete ctx;
     return 0;
 }
 
@@ -322,7 +362,8 @@ static DWORD WINAPI ShellNoticeThread(LPVOID param) {
     delete a;
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    HWND hwnd = CreateWindowExW(WS_EX_TOPMOST, L"EasyGUIRemoteNotice", L"EasyGUI 远控告示",
+    // 标题避开 "EasyGUI 远控" 子串（activate 按 substring 匹配，撞名会激活错窗口）
+    HWND hwnd = CreateWindowExW(WS_EX_TOPMOST, L"EasyGUIRemoteNotice", L"远控 Shell 告示",
                                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
                                 work.left + 40, work.top + 40, 480, 220,
                                 NULL, NULL, GetModuleHandleW(NULL), NULL);
@@ -400,18 +441,19 @@ static void HandleSession(SOCKET sock, const std::string& ip) {
     }
     else if (mode == "auto") EgFrameSendText(sock, "OK auto");
     else { EgFrameSendText(sock, "ERR 未知模式"); return; }
-    // 5) 会话控制窗（结束控制红按钮）
+    // 5) 注册会话（共享告示窗口据此显示状态/结束控制）
     SessionCtx* ctx = new SessionCtx();
     ctx->sock = sock;
     int wn = MultiByteToWideChar(CP_UTF8, 0, ip.c_str(), -1, NULL, 0);
     ctx->ip.resize(wn);
     MultiByteToWideChar(CP_UTF8, 0, ip.c_str(), -1, &ctx->ip[0], wn);
     ctx->modeText = (mode == "shell") ? L"shell" : L"观察/操控屏幕";
-    ctx->uiExit = CreateEventW(NULL, TRUE, FALSE, NULL);
     ctx->stopRequest = CreateEventW(NULL, TRUE, FALSE, NULL);
     ctx->shellJob = NULL;
-    HANDLE uiThread = CreateThread(NULL, 0, SessionUIThread, ctx, 0, NULL);
-    if (uiThread) CloseHandle(uiThread);
+    EnterCriticalSection(&g_sessionsCS);
+    g_sessions.push_back(ctx);
+    LeaveCriticalSection(&g_sessionsCS);
+    ShowWindow(g_uiWnd, SW_SHOWNOACTIVATE); // 有会话即恢复显示（知情告示）
     EgRemoteAudit(g_auditPath, "session start " + ip + " mode=" + mode);
     // 6) 命令循环
     bool firstShell = true;
@@ -430,6 +472,17 @@ static void HandleSession(SOCKET sock, const std::string& ip) {
             EgRequest req{};
             memcpy(&req, frame.data(), sizeof(req));
             if (req.magic != EG_REQ_MAGIC) { EgFrameSendText(sock, "\x01" "bad magic"); break; }
+            // AI 对话框：远控会话的 telluser 不转发引擎（避免弹出第二个 GUI 窗口），
+            // 直接显示在常驻共享告示窗口（消息跨会话留存）
+            if (strcmp(req.cmd, EG_CMD_TELLUSER) == 0) {
+                EgRemoteAudit(g_auditPath, std::string("control telluser ") + ip);
+                int n = MultiByteToWideChar(CP_UTF8, 0, req.extra, -1, NULL, 0);
+                wchar_t* w = new wchar_t[n > 0 ? n : 1];
+                if (n > 0) MultiByteToWideChar(CP_UTF8, 0, req.extra, -1, w, n);
+                PostMessageW(g_uiWnd, WM_APP + 1, (WPARAM)w, 0);
+                EgFrameSendText(sock, "\x02" "[OK] 已显示在共享告示窗口");
+                continue;
+            }
             int cls = EgRemoteClassify(req.cmd);
             if (cls < 0) {
                 EgRemoteAudit(g_auditPath, "denied unknown cmd '" + std::string(req.cmd) + "' " + ip);
@@ -470,9 +523,14 @@ static void HandleSession(SOCKET sock, const std::string& ip) {
             EgFrameSend(sock, payload.data(), (uint32_t)payload.size());
         }
     }
-    // 7) 会话收尾（未完成的 shell 整树终止）
+    // 7) 会话收尾（未完成的 shell 整树终止；从活跃列表注销）
     if (ctx->shellJob) TerminateJobObject(ctx->shellJob, 1);
-    SetEvent(ctx->uiExit);
+    EnterCriticalSection(&g_sessionsCS);
+    for (size_t i = 0; i < g_sessions.size(); i++)
+        if (g_sessions[i] == ctx) { g_sessions.erase(g_sessions.begin() + i); break; }
+    LeaveCriticalSection(&g_sessionsCS);
+    CloseHandle(ctx->stopRequest);
+    delete ctx;
     shutdown(sock, SD_BOTH);
     EgRemoteAudit(g_auditPath, "session end " + ip);
 }
@@ -563,6 +621,10 @@ int wmain(int argc, wchar_t** argv) {
         return 1;
     }
     g_stopEvent = CreateEventW(NULL, TRUE, FALSE, L"Local\\EasyGUIRemoteExit");
+    // 共享告示窗口（唯一 GUI：状态 + AI 对话框 + 结束控制）——daemon 生命周期内常驻
+    InitializeCriticalSection(&g_sessionsCS);
+    HANDLE uiThr = CreateThread(NULL, 0, RemoteUIThread, NULL, 0, NULL);
+    if (uiThr) CloseHandle(uiThr);
     // 密码就绪检查（未设密码不启动监听——观察/操控/shell 三档全要密码）
     std::vector<BYTE> salt, hash;
     if (!LoadAuth(salt, hash)) {
