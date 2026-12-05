@@ -32,3 +32,6 @@ export_exprs.ps1
 
 # ---- 废弃遗留（SYSTEM 服务已删除）----
 src/svc/
+
+# ---- 构建产物：mod DLL 由 build.bat / 用户自行编译 ----
+bin/mods/*/*.dll
