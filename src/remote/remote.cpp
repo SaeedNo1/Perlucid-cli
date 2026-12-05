@@ -578,7 +578,21 @@ static DWORD WINAPI SessionThread(LPVOID p) {
     return 0;
 }
 
-int wmain(int argc, wchar_t** argv) {
+// ---------------- 终端输出（GUI 子系统静默：OutW 写入无效句柄自动失败，不崩溃）----------------
+static void OutW(const wchar_t* s) {
+    int n = WideCharToMultiByte(CP_UTF8, 0, s, -1, NULL, 0, NULL, NULL);
+    std::string u(n, 0);
+    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, s, -1, &u[0], n, NULL, NULL);
+    fputs(u.c_str(), stdout);
+    fflush(stdout);
+}
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
+    // GUI 子系统 + 完全不 attach 控制台：Run 键/自启零黑窗，且不会随父任务的
+    // console 关闭而被 CTRL_CLOSE_EVENT 终止（实测 attach 后 daemon 必死于任务退出）
+    int argc = 0;
+    wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv) return 1;
     // DPI-aware：控制窗/告示窗定位与引擎（aware）的 UIA 物理坐标全链路一致，
     // 避免 125% 缩放下"结束控制"按钮与引擎 clickat 物理坐标错位
     SetProcessDPIAware();
@@ -600,24 +614,24 @@ int wmain(int argc, wchar_t** argv) {
             HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\EasyGUIRemoteExit");
             if (ev) {
                 SetEvent(ev); CloseHandle(ev);
-                wprintf(L"[OK] 远控守护进程已请求退出\n");
+                OutW(L"[OK] 远控守护进程已请求退出\n");
                 return 0;
             }
-            wprintf(L"[ERROR] 未发现运行中的远控守护进程\n");
+            OutW(L"[ERROR] 未发现运行中的远控守护进程\n");
             return 1;
         }
         else if (a == L"--help" || a == L"-h") {
-            wprintf(L"easygui_remote.exe [--lan] [--port N] [--shell] [--stop]\n");
-            wprintf(L"  --lan    绑 0.0.0.0 允许内网访问（默认仅 127.0.0.1）\n");
-            wprintf(L"  --shell  允许 shell 类会话（默认关闭）\n");
-            wprintf(L"  --stop   请求运行中的守护进程退出\n");
+            OutW(L"easygui_remote.exe [--lan] [--port N] [--shell] [--stop]\n");
+            OutW(L"  --lan    绑 0.0.0.0 允许内网访问（默认仅 127.0.0.1）\n");
+            OutW(L"  --shell  允许 shell 类会话（默认关闭）\n");
+            OutW(L"  --stop   请求运行中的守护进程退出\n");
             return 0;
         }
     }
     // 单实例
     g_instMutex = CreateMutexW(NULL, TRUE, L"Local\\EasyGUIRemoteMutex");
     if (!g_instMutex || GetLastError() == ERROR_ALREADY_EXISTS) {
-        wprintf(L"[ERROR] 远控守护进程已在运行\n");
+        OutW(L"[ERROR] 远控守护进程已在运行\n");
         return 1;
     }
     g_stopEvent = CreateEventW(NULL, TRUE, FALSE, L"Local\\EasyGUIRemoteExit");
@@ -651,11 +665,16 @@ int wmain(int argc, wchar_t** argv) {
                   (unsigned)g_port, g_lan ? 1 : 0, g_shell ? 1 : 0);
         EgRemoteAudit(g_auditPath, line);
     }
-    wprintf(L"[INFO] 远控守护进程运行中：TCP %hs:%u%s%s\n",
-            g_lan ? "0.0.0.0" : "127.0.0.1", (unsigned)g_port,
-            g_lan ? L"（内网可达，UDP 3778 beacon 广播中）" : L"",
-            g_shell ? L" shell=开" : L" shell=关");
+    {
+        wchar_t info[200];
+        _snwprintf(info, 199, L"[INFO] 远控守护进程运行中：TCP %hs:%u%s%s\n",
+                   g_lan ? "0.0.0.0" : "127.0.0.1", (unsigned)g_port,
+                   g_lan ? L"（内网可达，UDP 3778 beacon 广播中）" : L"",
+                   g_shell ? L" shell=开" : L" shell=关");
+        OutW(info);
+    }
     // 接受循环（select 1s 超时轮询退出事件）
+    int hbN = 0;
     for (;;) {
         fd_set rs;
         FD_ZERO(&rs);
@@ -675,7 +694,7 @@ int wmain(int argc, wchar_t** argv) {
         if (WaitForSingleObject(g_stopEvent, 0) == WAIT_OBJECT_0) break;
     }
     EgRemoteAudit(g_auditPath, "daemon stop");
-    wprintf(L"[OK] 远控守护进程已退出\n");
+    OutW(L"[OK] 远控守护进程已退出\n");
     WSACleanup();
     return 0;
 }

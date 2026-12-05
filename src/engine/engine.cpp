@@ -81,6 +81,9 @@ static int WatchPid(const wchar_t* pidStr) {
 }
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR cmdline, int) {
+    // GUI 子系统（构建时 -Wl,--subsystem,windows）：Run 键/自启零黑窗；
+    // 终端手动运行时附父控制台恢复输出（--console 调试用）
+    if (AttachConsole(ATTACH_PARENT_PROCESS)) freopen("CONOUT$", "w", stdout);
     InitDir();
     if (cmdline && wcsncmp(cmdline, L"--watch ", 8) == 0)
         return WatchPid(cmdline + 8);

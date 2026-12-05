@@ -21,7 +21,7 @@ echo [1/5] easygui_core.dll ...
   %INC% -lole32 -loleaut32 -luuid -luser32 -lgdi32 -lgdiplus -ladvapi32 -lshell32 -lntdll -lws2_32 || exit /b 1
 
 echo [2/5] easygui_engine.exe ...
-%GCC% %CXXFLAGS% -o "%OUTDIR%\easygui_engine.exe" "%~dp0src\engine\engine.cpp" -lole32 -luser32 || exit /b 1
+%GCC% %CXXFLAGS% -Wl,--subsystem,windows -o "%OUTDIR%\easygui_engine.exe" "%~dp0src\engine\engine.cpp" -lole32 -luser32 || exit /b 1
 
 echo [3/5] easygui_svc.exe ...
 %GCC% %CXXFLAGS% -o "%OUTDIR%\easygui_svc.exe" "%~dp0src\svc\svc.cpp" -ladvapi32 -lwtsapi32 -luser32 || exit /b 1
@@ -31,7 +31,7 @@ echo [4/5] easygui.exe ...
 
 echo [5/5] remote\easygui_remote.exe ...
 if not exist "%OUTDIR%\remote" mkdir "%OUTDIR%\remote"
-%GCC% %CXXFLAGS% -o "%OUTDIR%\remote\easygui_remote.exe" "%~dp0src\remote\remote.cpp" ^
+%GCC% %CXXFLAGS% -Wl,--subsystem,windows -o "%OUTDIR%\remote\easygui_remote.exe" "%~dp0src\remote\remote.cpp" ^
   %INC% -luser32 -lgdi32 -ladvapi32 -lshell32 -lws2_32 || exit /b 1
 echo.
 echo Build OK -^> %OUTDIR%

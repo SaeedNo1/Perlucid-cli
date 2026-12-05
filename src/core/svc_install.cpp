@@ -10,7 +10,8 @@
 #include "uia_engine.h"
 
 #define EG_RUN_KEY   L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
-#define EG_RUN_VALUE L"EasyGUIEngine"
+#define EG_RUN_VALUE    L"EasyGUIEngine"
+#define EG_RUN_VALUE_R  L"EasyGUIRemote"
 #define EG_SERVICE_NAME L"EasyGUISvc"
 
 static std::wstring ExeDir() {
@@ -19,6 +20,28 @@ static std::wstring ExeDir() {
     return mod;
 }
 static std::wstring EnginePath() { return ExeDir() + L"\\easygui_engine.exe"; }
+// 远控待机项：daemon + 密码都就绪才自启 daemon（待机零绿光，绿光只在被控会话出现）
+static std::wstring RemoteDaemonPath() { return ExeDir() + L"\\remote\\easygui_remote.exe"; }
+static std::wstring RemoteAuthPath() { return ExeDir() + L"\\remote\\auth.dat"; }
+static bool RemoteReady() {
+    return GetFileAttributesW(RemoteDaemonPath().c_str()) != INVALID_FILE_ATTRIBUTES &&
+           GetFileAttributesW(RemoteAuthPath().c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+static bool SpawnDaemon() {
+    std::wstring exe = RemoteDaemonPath();
+    std::wstring cmd = L"\"" + exe + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(NULL, &cmd[0], NULL, NULL, FALSE,
+                        CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT,
+                        NULL, NULL, &si, &pi))
+        return false;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
 
 static bool SpawnEngineBg() {
     std::wstring exe = EnginePath();
@@ -70,33 +93,57 @@ extern "C" __declspec(dllexport) HRESULT EgInstallService();
 extern "C" __declspec(dllexport) HRESULT EgUninstallService();
 extern "C" __declspec(dllexport) HRESULT EgEnsureInstalled();
 
-// 用户态安装：写 HKCU Run 键 + 启动引擎（无 UAC）
+// 用户态安装：写 HKCU Run 键 + 启动待机进程（无 UAC）
+// 自启语义：daemon+密码就绪 → 自启远控 daemon（待机无窗无绿光，绿光=被控知情信号）；
+//           否则 → 自启引擎（本地自动化常驻，绿光=引擎在跑）
 HRESULT EgInstallService() {
-    if (GetFileAttributesW(EnginePath().c_str()) == INVALID_FILE_ATTRIBUTES)
-        return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
     HKEY key;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, EG_RUN_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &key, NULL)
         != ERROR_SUCCESS)
         return HRESULT_FROM_WIN32(GetLastError());
-    std::wstring cmd = L"\"" + EnginePath() + L"\" --bg";
-    RegSetValueExW(key, EG_RUN_VALUE, 0, REG_SZ,
-                   (const BYTE*)cmd.c_str(), (DWORD)((cmd.size() + 1) * sizeof(wchar_t)));
+    bool remoteMode = RemoteReady();
+    if (remoteMode) {
+        std::wstring cmd = L"\"" + RemoteDaemonPath() + L"\"";
+        RegSetValueExW(key, EG_RUN_VALUE_R, 0, REG_SZ,
+                       (const BYTE*)cmd.c_str(), (DWORD)((cmd.size() + 1) * sizeof(wchar_t)));
+        RegDeleteValueW(key, EG_RUN_VALUE); // 引擎不再自启（按需拉起）
+        EgLog("install: Run key -> remote daemon (engine on-demand)");
+    }
+    else {
+        if (GetFileAttributesW(EnginePath().c_str()) == INVALID_FILE_ATTRIBUTES) {
+            RegCloseKey(key);
+            return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+        }
+        std::wstring cmd = L"\"" + EnginePath() + L"\" --bg";
+        RegSetValueExW(key, EG_RUN_VALUE, 0, REG_SZ,
+                       (const BYTE*)cmd.c_str(), (DWORD)((cmd.size() + 1) * sizeof(wchar_t)));
+        RegDeleteValueW(key, EG_RUN_VALUE_R);
+        EgLog("install: Run key -> engine");
+    }
     RegCloseKey(key);
-    // 引擎未运行则拉起
-    if (!WaitPipeReady(200)) SpawnEngineBg();
+    // 待机进程未运行则拉起
+    if (remoteMode) {
+        // daemon 单实例互斥体内判重，直接尝试拉起
+        SpawnDaemon();
+    }
+    else if (!WaitPipeReady(200)) SpawnEngineBg();
     WaitPipeReady(15000);
     EgLog("user-mode install done (HKCU Run key)");
     return S_OK;
 }
 
-// 用户态卸载：删 Run 键 + 停引擎 + 尽力清旧 SYSTEM 服务（无管理员权限则留给用户）
+// 用户态卸载：删两个 Run 值 + 停引擎/daemon + 尽力清旧 SYSTEM 服务（无管理员权限则留给用户）
 HRESULT EgUninstallService() {
     HKEY key;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, EG_RUN_KEY, 0, KEY_SET_VALUE, &key) == ERROR_SUCCESS) {
         RegDeleteValueW(key, EG_RUN_VALUE);
+        RegDeleteValueW(key, EG_RUN_VALUE_R);
         RegCloseKey(key);
     }
     KillEngineProcesses();
+    // daemon：请求优雅退出（命名事件）
+    HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\EasyGUIRemoteExit");
+    if (ev) { SetEvent(ev); CloseHandle(ev); }
     SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_ALL_ACCESS);
     if (scm) {
         SC_HANDLE svc = OpenServiceW(scm, EG_SERVICE_NAME, SERVICE_STOP | DELETE);

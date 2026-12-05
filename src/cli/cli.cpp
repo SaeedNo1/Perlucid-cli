@@ -2197,7 +2197,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (a1 == L"install") {
             if (CallCoreExport(L"EgInstallService")) {
-                PrintW(L"[OK] 已配置登录自启（HKCU Run 键）并启动用户态引擎，全程无 UAC\r\n");
+                PrintW(L"[OK] 已配置登录自启（HKCU Run 键，密码就绪时自启远控待机进程，否则自启引擎），全程无 UAC\r\n");
                 AddDirToUserPath();
                 return 0;
             }
