@@ -1,70 +1,89 @@
-# EasyGUI Agent 使用须知
+# EasyGUI Agent Guide
 
-本提示在**工具启动后的第一条命令**返回一次（整个工作周期不重复；`easygui stop` 关闭工具后，下次启动会重新返回）。最后一条最重要。
+This notice is returned once, on the **first command after tool startup** (not repeated
+during the working session; it returns after `easygui stop`). The last rule is the most
+important one.
 
-## 铁律
+## Hard rules
 
-1. **任务完成后立即运行 `easygui stop` 关闭引擎**——否则屏幕四周绿色光晕和虚拟光标会一直留在用户屏幕上。
-2. **给用户留言只用 `telluser "markdown"`**（屏幕右下角圆角消息窗：支持 `# 标题`、`- 列表`、`**加粗**`、`` `代码` ``，`\n` 换行；可拖动/滚轮/调整大小）。不要用终端长输出打扰用户。
-3. 中文/含 IME 文本输入：`clip "文本"` + `send "[Ctrl] v"`，或 `setvalue`（直写无需焦点）。网页编辑器（MathQuill/DevTools prompt）用 `sendpost "文本"`。
-4. 每步操作后验证：`snapshot --b64`（看画面）或 `gettext` / `js`（读状态）。不要盲信返回 OK。
-5. 窗口标题会变，操作前用短子串重新 `activate`；UAC 弹窗无法自动化，请用户自己点。
-6. **会话锁**：同一时刻只允许一个会话操控 GUI（防多 agent 抢夺）。撞锁会收到"另一个 EasyGUI 会话正在运行"报错——等对方结束再试，或经用户同意后 `easygui unlock` 强制解除。锁空闲 180s 自动过期，不会死锁；`easygui stop` 会释放锁。
+1. **Run `easygui stop` immediately when the task is done** — otherwise the green screen
+   glow and the virtual cursor stay on the user's screen.
+2. **Messages to the user go through `telluser "markdown"`** (rounded message window at the
+   bottom-right: `# heading`, `- list`, `**bold**`, `` `code` ``, `\n` for newlines;
+   draggable / scrollable / resizable). Do not spam the user with long terminal output.
+3. IME-sensitive text input: `clip "text"` + `send "[Ctrl] v"`, or `setvalue` (writes
+   directly, no focus needed). Web editors (MathQuill / DevTools prompt): `sendpost "text"`.
+4. Verify every step: `snapshot --b64` (see the screen) or `gettext` / `js` (read state).
+   Never trust a bare OK.
+5. Window titles change — re-`activate` with a short substring before acting. UAC prompts
+   cannot be automated; ask the user to click them.
+6. **Session lock**: only one session may drive the GUI at a time (prevents multiple agents
+   from fighting). Hitting the lock returns "another EasyGUI session is running" — wait for
+   it to finish, or with the user's consent run `easygui unlock`. The lock expires after
+   180 s idle, so it cannot deadlock; `easygui stop` releases it.
 
-## 核心循环
+## Core loop
 
 ```
-waitfor "窗口短名" → activate → tree 或 list element（发现元素）
-→ click / setvalue / send / scroll → snapshot --b64 验证
+waitfor "window" → activate → tree or list element (discover)
+→ click / setvalue / send / scroll → snapshot --b64 (verify)
 ```
 
-在 PowerShell 中整条命令用单引号包裹：`easygui 'click "确定"'`
+Wrap the whole command in single quotes in PowerShell: `easygui 'click "OK"'`
 
-## 命令速查
+## Command cheat sheet
 
-| 命令 | 说明 |
-|------|------|
-| `list windows` / `tree` / `list element` | 发现窗口与元素（尾部加 `--json` 输出 JSON 结构） |
-| `waitfor "名" [秒]` | 轮询等待窗口/元素出现（默认 10s，启动应用后先 waitfor 再操作） |
-| `find "名"` | 跨全部顶层窗口深搜元素，输出 "窗口/路径 \| 类型 \| rect"（多词空格分隔 AND 匹配） |
-| `activate "名"` / `activate ~` | 切换目标（类似 cd） |
-| `click "名"` / `click at "(x,y)"` | 点击（坐标必须加引号） |
-| `setvalue "元素" "内容"` | 直写文本（首选） |
-| `send "[Ctrl] a"` / `sendpost "文字"` | 组合键 / 网页编辑器字符输入 |
-| `scroll up\|down [n]` / `drag "名" to (x,y)` | 滚轮 / 拖拽 |
-| `dragat (x1,y1) to (x2,y2)` | 坐标拖拽；起点落在标题栏时自动改为直接移动窗口 |
-| `winmove "窗口" (x,y)` / `winresize "窗口" (w,h)` | 移动 / 调整窗口大小（也支持 `x y` 两参数写法） |
-| `winmin "窗口"` / `winrestore "窗口"` | 最小化 / 还原窗口 |
-| `snapshot "名"` / `snapshot --b64` | 截屏（--b64 直接返回图片） |
-| `gettext "元素"` / `clip`（无参数=读剪贴板） | 读文本 / 读剪贴板 |
-| `cdp [url匹配] "js"` / `cdpf "文件"` / `cdpshot "路径.png"` | 浏览器 CDP：执行 JS / 大段 JS / 虚拟截图（浏览器需带 --remote-debugging-port 启动） |
-| `cdpclick "选择器\|x,y"` / `cdpdrag "起点" "终点"` / `cdptype "文本" ["选择器"]` | CDP 受信输入（isTrusted=true，后台标签页可用；选择器自动滚入视口） |
-| `cdpfind "选择器"` / `cdptext ["选择器"]` | CDP 元素查找（tag\|文本\|矩形）/ innerText 读取 |
-| `cdptabs` / `cdpactivate "url匹配"` | 列出全部标签页（url\|title）/ 把标签页切到前台 |
-| `telluser "markdown"` | 给用户留言（消息窗） |
-| `loadmod "路径"` / `unloadmod "名"` / `list mods` | 安装 / 卸载 / 列出 .egm 模组 |
-| `qq chat "会话名"` 等模组宏 | DLL 模组（引擎内运行，可写任意逻辑）；`qq sendmsg "名" "内容"` 发消息前会验证聊天标题 |
+| Command | Description |
+|---------|-------------|
+| `list windows` / `tree` / `list element` | Discover windows and elements (append `--json` for structured output) |
+| `waitfor "name" [sec]` | Poll until a window/element appears (default 10 s; waitfor first after launching an app) |
+| `find "name"` | Deep-search elements across all top-level windows, prints "window/path \| type \| rect" (space-separated words AND-match) |
+| `activate "name"` / `activate ~` | Switch target (like cd) |
+| `click "name"` / `click at "(x,y)"` | Click (coordinates must be quoted) |
+| `setvalue "el" "text"` | Write text directly (preferred) |
+| `send "[Ctrl] a"` / `sendpost "text"` | Chord keys / PostMessage char input for web editors |
+| `scroll up\|down [n]` / `drag "name" to (x,y)` | Wheel / drag |
+| `dragat (x1,y1) to (x2,y2)` | Coordinate drag; auto-switches to plain window move when starting on a title bar |
+| `winmove "win" (x,y)` / `winresize "win" (w,h)` | Move / resize a window (two plain args also accepted) |
+| `winmin "win"` / `winrestore "win"` | Minimize / restore a window |
+| `snapshot "name"` / `snapshot --b64` | Screenshot (--b64 returns the image inline) |
+| `gettext "el"` / `clip` (no arg = read clipboard) | Read text / read clipboard |
+| `cdp [url-match] "js"` / `cdpf "file"` / `cdpshot "path.png"` | Browser CDP: run JS / long JS / virtual screenshot (browser must run with --remote-debugging-port) |
+| `cdpclick "sel\|x,y"` / `cdpdrag "from" "to"` / `cdptype "text" ["sel"]` | CDP trusted input (isTrusted=true, works on background tabs; selectors auto-scroll into view) |
+| `cdpfind "sel"` / `cdptext ["sel"]` | CDP element lookup (tag\|text\|rect) / innerText read |
+| `cdptabs` / `cdpactivate "url-match"` | List all tabs (url\|title) / bring a tab to the front |
+| `telluser "markdown"` | Message the user (message window) |
+| `record [--seconds N] [--fps F]` | Record a window event stream + synced screen frames to `bin\records\` |
+| `loadmod "path"` / `unloadmod "name"` / `list mods` | Install / remove / list mods |
+| `qq chat "name"` etc. | DLL mods (run inside the engine, arbitrary logic); `qq sendmsg "name" "text"` verifies the chat title before typing |
 
-## 管理
+## Management
 
-- `easygui status`：引擎/自启状态（只探测不拉起）
-- `easygui stop`：关闭引擎（绿光、虚拟光标、消息窗全部消失，同时释放会话锁）
-- `easygui unlock`：强制解除会话锁（撞锁且确认对方会话已死时的逃生通道）
-- `easygui install` / `uninstall`：登录自启配置（无 UAC）
-- 引擎离线时任意命令会自动拉起引擎（约 2 秒就绪，无 UAC）
+- `easygui status`: engine / autostart status (probes only, never spawns)
+- `easygui stop`: shut the engine down (glow, cursor and message window all disappear; releases the session lock)
+- `easygui unlock`: force-release the session lock (escape hatch when the lock holder is confirmed dead)
+- `easygui install` / `uninstall`: login-autostart config (no UAC)
+- Any command auto-spawns the engine when it is offline (ready in ~2 s, no UAC)
 
-## 局域网远控（知情同意设计）
+## LAN remote control (informed-consent design)
 
-命令面与本地完全一致，只是执行点换到被控端引擎。被控端全程可见：认证成功即弹引擎绿光、常驻共享告示窗（状态 + AI 消息日志 + 红色"结束控制"按钮一键终止全部会话）、逐条命令分类审计。
+The command surface is identical to local; execution just happens on the controlled
+machine's engine. The controlled side stays fully visible: the engine green glow pops on
+successful auth, a shared banner window stays up (status + AI message log + a red
+**End control** button that kills all sessions), and every command is classified and
+audited.
 
 ```powershell
-# 被控端
-easygui set password "****"        # 纯 CLI：改密码先验证当前密码，再隐藏回显重输，不一致抛错（存 salt+hash，不存明文）
-easygui remote serve --lan         # 启动守护进程 bin\remote\easygui_remote.exe（--shell 才允许 shell 类）
-# 控制端
-easygui remote list                # 发现内网主机（UDP beacon，6s）
-easygui remote <ip> tree --password "****"          # 任意本地命令都可远控执行
-easygui remote <ip> shell "dir" --password "****"   # 被控端 cmd（守护进程需 --shell 启动）
+# controlled machine
+easygui set password "****"        # pure CLI: verify current password, hidden retype, mismatch errors out (stores salt+hash, never plaintext)
+easygui remote serve --lan         # start the daemon bin\remote\easygui_remote.exe (--shell required for shell sessions)
+# controller
+easygui remote list                # discover LAN hosts (UDP beacon, 6 s)
+easygui remote <ip> tree --password "****"          # any local command can run remotely
+easygui remote <ip> shell "dir" --password "****"   # remote cmd (daemon must run with --shell)
 ```
 
-注意：远控命令不走本地会话锁；`shell` 默认关闭且首条命令会在被控屏幕弹告示（15s 自动关闭）；远控 `telluser` 不弹引擎消息窗，直接显示在共享告示窗的 AI 日志里；审计日志在被控端 `bin\remote\audit.log`。
+Notes: remote commands bypass the local session lock; `shell` is off by default and the
+first shell command pops a banner on the controlled screen (auto-closes after 15 s); remote
+`telluser` does not open the engine message window, it lands in the shared banner window's
+AI log; the audit log lives at `bin\remote\audit.log` on the controlled machine.

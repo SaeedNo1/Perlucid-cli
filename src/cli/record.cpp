@@ -29,7 +29,7 @@ static void Utf8Out(const wchar_t* s) {
 static std::wstring TitleOf(HWND h) {
     wchar_t buf[256] = L"";
     int n = GetWindowTextW(h, buf, 255);
-    if (n <= 0) return L"(无标题)";
+    if (n <= 0) return L"(Untitled)";
     return buf;
 }
 
@@ -136,7 +136,7 @@ int CmdRecord(const std::vector<std::wstring>& args) {
         else if (args[i] == L"--fps" && i + 1 < args.size()) fps = _wtof(args[++i].c_str());
         else if (args[i] == L"--outdir" && i + 1 < args.size()) outDir = args[++i];
         else {
-            Utf8Out(L"[ERROR] 未知参数。用法: easygui record [--seconds N] [--fps F] [--outdir DIR]\r\n");
+            Utf8Out(L"[ERROR] Unknown argument. Usage: easygui record [--seconds N] [--fps F] [--outdir DIR]\r\n");
             return 1;
         }
     }
@@ -155,7 +155,7 @@ int CmdRecord(const std::vector<std::wstring>& args) {
     // ---- stop 事件 + 单实例登记 ----
     g_stopEvent = CreateEventW(NULL, TRUE, FALSE, L"Local\\EasyGUIRecordExit");
     if (g_stopEvent && GetLastError() == ERROR_ALREADY_EXISTS) {
-        Utf8Out(L"[ERROR] 已有录制在进行（easygui record stop 可停止）\r\n");
+        Utf8Out(L"[ERROR] A recording is already in progress (run easygui record stop to stop it)\r\n");
         return 1;
     }
     SetConsoleCtrlHandler(CtrlCProc, TRUE);
@@ -165,12 +165,12 @@ int CmdRecord(const std::vector<std::wstring>& args) {
     // 普通窄模式打开，fputs 直写 UTF-8 字节（ccs=UTF-8 的宽流会被 fputs 破坏）
     _wfopen_s(&g_logFile, logPath.c_str(), L"w");
     if (!g_logFile) {
-        Utf8Out(L"[ERROR] 无法创建 events.log\r\n");
+        Utf8Out(L"[ERROR] Failed to create events.log\r\n");
         return 1;
     }
 
     if (!GdipInit()) {
-        Utf8Out(L"[ERROR] GDI+ 初始化失败（无法存录屏帧）\r\n");
+        Utf8Out(L"[ERROR] GDI+ initialization failed (cannot save recording frames)\r\n");
         return 1;
     }
 
@@ -182,9 +182,9 @@ int CmdRecord(const std::vector<std::wstring>& args) {
     HWND prevForeground = GetForegroundWindow();
 
     wchar_t line[512];
-    _snwprintf(line, 511, L"[+0.000] 开始录制  输出=%s  fps=%.1f", outDir.c_str(), fps);
+    _snwprintf(line, 511, L"[+0.000] Recording started  output=%s  fps=%.1f", outDir.c_str(), fps);
     Utf8Out(line);
-    _snwprintf(line, 511, L"[+0.000] 基线窗口 %zu 个", prev.size());
+    _snwprintf(line, 511, L"[+0.000] Baseline windows: %zu", prev.size());
     Utf8Out(line);
     for (auto& kv : prev) {
         _snwprintf(line, 511, L"[+0.000] exist  \"%s\" hwnd=%p rect=(%ld,%ld)-(%ld,%ld)",
@@ -237,25 +237,25 @@ int CmdRecord(const std::vector<std::wstring>& args) {
                 else {
                     const WinInfo& pi = it->second;
                     if (pi.rc.left != ci.rc.left || pi.rc.top != ci.rc.top) {
-                        _snwprintf(line, 511, L"[+%09.3f] move    \"%s\" (%ld,%ld)→(%ld,%ld)",
+                        _snwprintf(line, 511, L"[+%09.3f] move    \"%s\" (%ld,%ld)->(%ld,%ld)",
                                    t, ci.title.c_str(), pi.rc.left, pi.rc.top, ci.rc.left, ci.rc.top);
                         Utf8Out(line);
                     }
                     if (pi.rc.right - pi.rc.left != ci.rc.right - ci.rc.left ||
                         pi.rc.bottom - pi.rc.top != ci.rc.bottom - ci.rc.top) {
-                        _snwprintf(line, 511, L"[+%09.3f] resize  \"%s\" %ldx%ld→%ldx%ld",
+                        _snwprintf(line, 511, L"[+%09.3f] resize  \"%s\" %ldx%ld->%ldx%ld",
                                    t, ci.title.c_str(),
                                    pi.rc.right - pi.rc.left, pi.rc.bottom - pi.rc.top,
                                    ci.rc.right - ci.rc.left, ci.rc.bottom - ci.rc.top);
                         Utf8Out(line);
                     }
                     if (pi.title != ci.title) {
-                        _snwprintf(line, 511, L"[+%09.3f] title   \"%s\"→\"%s\" hwnd=%p",
+                        _snwprintf(line, 511, L"[+%09.3f] title   \"%s\"->\"%s\" hwnd=%p",
                                    t, pi.title.c_str(), ci.title.c_str(), h);
                         Utf8Out(line);
                     }
                     if (pi.icon != ci.icon) {
-                        _snwprintf(line, 511, L"[+%09.3f] icon    \"%s\" hwnd=%p 图标句柄 %p→%p",
+                        _snwprintf(line, 511, L"[+%09.3f] icon    \"%s\" hwnd=%p icon handle %p->%p",
                                    t, ci.title.c_str(), h, (void*)pi.icon, (void*)ci.icon);
                         Utf8Out(line);
                     }
@@ -274,7 +274,7 @@ int CmdRecord(const std::vector<std::wstring>& args) {
             if (fg != prevForeground) {
                 auto it = cur.find(fg);
                 _snwprintf(line, 511, L"[+%09.3f] focus   \"%s\" hwnd=%p",
-                           t, it != cur.end() ? it->second.title.c_str() : L"(未知)",
+                           t, it != cur.end() ? it->second.title.c_str() : L"(unknown)",
                            fg);
                 Utf8Out(line);
                 prevForeground = fg;
@@ -293,7 +293,7 @@ int CmdRecord(const std::vector<std::wstring>& args) {
     g_logFile = NULL;
     if (g_gdipToken) { Gdiplus::GdiplusShutdown(g_gdipToken); g_gdipToken = 0; }
 
-    _snwprintf(line, 511, L"[+%09.3f] 录制结束  事件=%s  帧=%d  目录=%s",
+    _snwprintf(line, 511, L"[+%09.3f] Recording finished  events=%s  frames=%d  dir=%s",
                total,
                L"events.log", frameSeq, outDir.c_str());
     Utf8Out(line);

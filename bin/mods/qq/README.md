@@ -1,43 +1,53 @@
-# qqmod —— QQNT 桌面客户端适配（DLL 模组）
+# qqmod — QQNT desktop client adapter (DLL mod)
 
-适配 QQ 桌面版 QQNT（9.9.x）。DLL 模组运行在引擎进程内，可调用引擎全部底层原语（UIA 解析、真实输入、剪贴板、日志）+ 任意 Win32。
+Adapts the QQ desktop client (QQNT, 9.9.x). DLL mods run inside the engine process and can
+call every low-level engine primitive (UIA resolution, real input, clipboard, logging) plus
+arbitrary Win32.
 
-## 编译
+## Build
 
 ```
 g++ -std=c++17 -O2 -municode -shared -o bin\mods\qqmod.dll mods\qq\qqmod.cpp -I src\common
 ```
 
-## 安装
+## Install
 
-把 `qqmod.dll` 放进 `bin\mods\`（引擎同级 `mods\` 目录，子目录也行），重启引擎（`easygui restart`）自动加载。`easygui list mods` 可确认。
+Put `qqmod.dll` into `bin\mods\` (the `mods\` directory next to the engine; subdirectories
+work too) and restart the engine (`easygui restart`) to auto-load. Confirm with
+`easygui list mods`.
 
-## 命令
+## Commands
 
-| 命令 | 说明 |
-|------|------|
-| `qq normalize` | 把 QQ 窗口规范化到 (100,80) 1544x1096 |
-| `qq chat "会话名"` | 打开会话（约 4 秒：FindFirst 定位列表行 + 瞬时点击 + 聊天标题验证） |
-| `qq sendmsg "会话名" "内容"` | 打开会话 + 清空输入框 + 粘贴发送（中文安全） |
-| `qq search "关键词"` | 搜索框粘贴关键词（QQNT 搜索选择不可自动化，仅供参考） |
-| `qq debugsearch "关键词"` | 调试：dump 关键词全部命中矩形 |
-| `qq tryinvoke "会话名"` | 调试：测试 UIA Invoke 是否被接受 |
-| `qq phone` | 点"我的手机"入口并 dump 文件传输助手命中（实测此路不通） |
+| Command | Description |
+|---------|-------------|
+| `qq normalize` | Normalize the QQ window to (100,80) 1544x1096 |
+| `qq chat "session"` | Open a chat (~4 s: FindFirst locates the list row + instant click + chat title verification) |
+| `qq sendmsg "session" "text"` | Open chat + clear the input box + paste and send (IME-safe) |
+| `qq search "keyword"` | Paste a keyword into the search box (QQNT search suggestions cannot be automated; reference only) |
+| `qq debugsearch "keyword"` | Debug: dump all rects matching the keyword |
+| `qq tryinvoke "session"` | Debug: test whether UIA Invoke is accepted |
+| `qq phone` | Click the "My phone" entry and dump File Transfer hits (verified dead end) |
 
-裸宏 `qq chat ...` 与命名空间写法等价；多个模组定义同名宏时用 `模组名 宏名` 消歧。
+Bare macros (`qq chat ...`) are equivalent to the namespaced form; when several mods define
+the same macro name, use `modname macro` to disambiguate.
 
-## QQNT 逆向结论（为什么这样设计）
+## Why it is built this way (QQNT reverse-engineering findings)
 
-- UIA 只读：Invoke/DoDefaultAction 全被拒绝，一切交互必须 SendInput 级真实输入
-- 搜索下拉全是建议词，点击/键盘都无法打开会话（反自动化）；唯一可靠开会话方式 = 会话列表可见行真实点击
-- 消息输入框无 UIA 节点：窗口规范化后固定坐标点击 + 剪贴板粘贴 + Enter
-- 联系人必须在可见会话列表内
+- UIA is read-only: Invoke/DoDefaultAction are all rejected; every interaction must be real SendInput-level input
+- The search dropdown is suggestions only — clicks and keys can never open a session (anti-automation); the only reliable way is a real click on a visible row of the session list
+- The message input box has no UIA node: after window normalization, fixed-coordinate click + clipboard paste + Enter
+- Contacts must be visible in the session list
 
-## 安全
+## Safety
 
-`sendmsg` 在输入前会验证聊天标题（FindAll 全命中 + 标题区域扫描），验证不过拒绝输入——绝不会向错误的会话打字。测试请只用文件传输助手等仅自己可见的会话。
+`sendmsg` verifies the chat title before typing (FindAll full match + title-area scan) and
+refuses to type when verification fails — it will never type into the wrong chat. For
+testing, only use sessions visible to yourself alone (e.g. File Transfer).
 
-## 限制
+## Limitations
 
-- "文件传输助手/我的手机"是设备会话，不进常规列表，三条路线（搜索/我的手机/列表）都够不着；手动点开一次它的聊天后即可 `sendmsg`
-- 挂起的系统窗口会拖死 UIA 桌面根枚举（约 30s），引擎已对路径首段做防挂枚举，但深搜兜底仍可能慢
+- "File Transfer / My phone" are device sessions that never appear in the regular list; all
+  three routes (search / My phone / list) fail to reach them. Manually open that chat once
+  and `sendmsg` works.
+- Suspended system windows can stall UIA desktop-root enumeration (~30 s); the engine guards
+  the first path segment against this, but the deep-search fallback can still be slow.

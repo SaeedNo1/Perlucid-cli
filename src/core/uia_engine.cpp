@@ -685,7 +685,7 @@ bool EgCmdDragAt(long x1, long y1, long x2, long y2, std::string& out) {
         if (ht == HTCAPTION) {
             RECT rc{};
             if (GetWindowRect(hRoot, &rc)) {
-                OverlayNotifyDrag(from.x, from.y, to.x, to.y, L"窗口拖动");
+                OverlayNotifyDrag(from.x, from.y, to.x, to.y, L"Window drag");
                 int dx = to.x - from.x, dy = to.y - from.y;
                 SetWindowPos(hRoot, NULL, rc.left + dx, rc.top + dy, 0, 0,
                              SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -702,7 +702,7 @@ bool EgCmdDragAt(long x1, long y1, long x2, long y2, std::string& out) {
     MouseButtonDown();
     MouseSmoothMoveTo(to.x, to.y, 500);
     MouseButtonUp();
-    OverlayNotifyDrag(from.x, from.y, to.x, to.y, L"坐标拖拽");
+    OverlayNotifyDrag(from.x, from.y, to.x, to.y, L"Coordinate drag");
     char buf[128];
     snprintf(buf, sizeof buf, "dragat done (%ld,%ld) -> (%ld,%ld)", x1, y1, x2, y2);
     out = buf;
@@ -1171,7 +1171,7 @@ bool EgCmdClickAt(long x, long y, const std::string& btn, std::string& out) {
     char buf[96];
     snprintf(buf, sizeof buf, "%s clicked at (%ld,%ld) with real cursor", btn == "right" ? "right" : "left", x, y);
     out = buf;
-    OverlayNotifyClick(x, y, L"坐标点击");
+    OverlayNotifyClick(x, y, L"Coordinate click");
     return true;
 }
 
@@ -1309,7 +1309,7 @@ static IUIAutomationElement* FindTopWindowByName(const std::wstring& key) {
 }
 
 bool EgCmdWaitFor(const std::string& path, const std::string& name, long timeoutMs, std::string& out) {
-    if (name.empty()) { out = "usage: waitfor \"名\" [秒]"; return false; }
+    if (name.empty()) { out = "usage: waitfor \"name\" [seconds]"; return false; }
     if (timeoutMs <= 0) timeoutMs = 10000;
     std::wstring key = EgUtf8ToWide(name);
     DWORD start = GetTickCount();
@@ -1405,10 +1405,10 @@ static void FindRec(IUIAutomationElement* el, const std::wstring& pathSoFar,
 }
 
 bool EgCmdFind(const std::string& name, std::string& out) {
-    if (name.empty()) { out = "usage: find \"名\""; return false; }
+    if (name.empty()) { out = "usage: find \"name\""; return false; }
     std::vector<std::wstring> toks;
     NameTokens(EgUtf8ToWide(name), toks);
-    if (toks.empty()) { out = "usage: find \"名\""; return false; }
+    if (toks.empty()) { out = "usage: find \"name\""; return false; }
     out.clear();
     int hits = 0;
     int visited = 0;

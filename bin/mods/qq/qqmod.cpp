@@ -195,7 +195,7 @@ extern "C" __declspec(dllexport) int EgModExec(const wchar_t* macro, int argc, c
         return okN ? 1 : 0;
     }
     if (wcscmp(macro, L"chat") == 0) {
-        if (argc < 1) { put("[ERR] usage: qq chat \"会话名\""); return 0; }
+        if (argc < 1) { put("[ERR] usage: qq chat \"chat name\""); return 0; }
         bool ok = OpenChat(argv[0]);
         char u[256]; WideCharToMultiByte(CP_UTF8, 0, argv[0], -1, u, sizeof(u), NULL, NULL);
         r = ok ? "[OK] chat opened: " : "[ERR] open chat failed (not in visible list / search no hit): ";
@@ -204,7 +204,7 @@ extern "C" __declspec(dllexport) int EgModExec(const wchar_t* macro, int argc, c
         return ok ? 1 : 0;
     }
     if (wcscmp(macro, L"search") == 0) {
-        if (argc < 1) { put("[ERR] usage: qq search \"关键词\""); return 0; }
+        if (argc < 1) { put("[ERR] usage: qq search \"keyword\""); return 0; }
         if (!Normalize()) { put("[ERR] QQ window not found"); return 0; }
         int c = api->resolve("~/QQ", "搜索");
         if (!c) { put("[ERR] search box not found"); return 0; }
@@ -220,7 +220,7 @@ extern "C" __declspec(dllexport) int EgModExec(const wchar_t* macro, int argc, c
         return 1;
     }
     if (wcscmp(macro, L"sendmsg") == 0) {
-        if (argc < 2) { put("[ERR] usage: qq sendmsg \"会话名\" \"内容\""); return 0; }
+        if (argc < 2) { put("[ERR] usage: qq sendmsg \"chat name\" \"message\""); return 0; }
         if (!OpenChat(argv[0])) { put("[ERR] open/verify chat failed — refuses to type into unverified chat"); return 0; }
         // 输入框（QQNT 无 UIA 节点，规范化窗口后固定坐标；y 需避开底部发送按钮区）
         api->clickAt(900, 1040);
@@ -237,7 +237,7 @@ extern "C" __declspec(dllexport) int EgModExec(const wchar_t* macro, int argc, c
     }
     if (wcscmp(macro, L"debugsearch") == 0) {
         // 调试：粘贴关键词后把全部命中矩形吐出来（name|x,y,w,h 每行）
-        if (argc < 1) { put("[ERR] usage: qq debugsearch \"关键词\""); return 0; }
+        if (argc < 1) { put("[ERR] usage: qq debugsearch \"keyword\""); return 0; }
         if (!Normalize()) { put("[ERR] QQ window not found"); return 0; }
         int c = api->resolve("~/QQ", "搜索");
         if (!c) { put("[ERR] search box not found"); return 0; }
@@ -259,7 +259,7 @@ extern "C" __declspec(dllexport) int EgModExec(const wchar_t* macro, int argc, c
     }
     if (wcscmp(macro, L"tryinvoke") == 0) {
         // 调试：直接对"会话列表可见行"做 UIA invoke（无鼠标），验证能否切换会话
-        if (argc < 1) { put("[ERR] usage: qq tryinvoke \"会话名\""); return 0; }
+        if (argc < 1) { put("[ERR] usage: qq tryinvoke \"chat name\""); return 0; }
         if (!Normalize()) { put("[ERR] QQ window not found"); return 0; }
         int e = api->resolve("~/QQ", WtoU8(argv[0]).c_str());
         if (!e) { put("[ERR] element not found (not in visible list?)"); return 0; }
@@ -278,7 +278,7 @@ extern "C" __declspec(dllexport) int EgModExec(const wchar_t* macro, int argc, c
         // 打开"我的手机"面板（文件传输助手入口）并 dump 文件传输助手相关命中
         if (!Normalize()) { put("[ERR] QQ window not found"); return 0; }
         int c = api->resolve("~/QQ", "我的手机");
-        if (!c) { put("[ERR] 我的手机 button not found"); return 0; }
+        if (!c) { put("[ERR] \"My Phone\" button not found"); return 0; }
         api->focusClick(c);
         api->release(c);
         modSleep(2000);

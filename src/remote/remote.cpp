@@ -34,7 +34,7 @@ static void Die(const char* utf8) {
     int n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
     std::wstring w(n, 0);
     if (n > 0) MultiByteToWideChar(CP_UTF8, 0, utf8, -1, &w[0], n);
-    MessageBoxW(NULL, w.c_str(), L"EasyGUI 远控", MB_ICONERROR | MB_TOPMOST);
+    MessageBoxW(NULL, w.c_str(), L"EasyGUI Remote", MB_ICONERROR | MB_TOPMOST);
     ExitProcess(1);
 }
 
@@ -135,7 +135,7 @@ static LRESULT CALLBACK UiWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE: {
         HWND status = CreateWindowExW(0, L"STATIC",
-            L"远控守护进程运行中\n当前没有被远控会话",
+            L"Remote daemon running\nNo active remote session",
             WS_CHILD | WS_VISIBLE, 16, 12, 300, 36, hwnd, (HMENU)2, NULL, NULL);
         SendMessageW(status, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
         // AI 对话框：远控会话的 telluser 消息全部显示在这里（GUI 只此一个窗口，消息跨会话留存）
@@ -145,7 +145,7 @@ static LRESULT CALLBACK UiWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                     16, 54, 300, 290, hwnd, (HMENU)3, NULL, NULL);
         SendMessageW(msgs, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
         SendMessageW(msgs, EM_SETLIMITTEXT, 0x7FFFFFFF, 0);
-        CreateWindowExW(0, L"BUTTON", L"结束控制",
+        CreateWindowExW(0, L"BUTTON", L"End Control",
                         WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
                         16, 352, 300, 40, hwnd, (HMENU)1, NULL, NULL);
         SetTimer(hwnd, 1, 1000, NULL); // 1s 状态刷新
@@ -160,8 +160,8 @@ static LRESULT CALLBACK UiWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (n) latest = g_sessions.back()->ip + L"  " + g_sessions.back()->modeText;
             LeaveCriticalSection(&g_sessionsCS);
             wchar_t txt[256];
-            if (n) _snwprintf(txt, 255, L"本机正在被远控（知情告示）\n活跃会话 %zu 个 · 最新: %s", n, latest.c_str());
-            else    _snwprintf(txt, 255, L"远控守护进程运行中\n当前没有被远控会话");
+            if (n) _snwprintf(txt, 255, L"This machine is under remote control (informed notice)\n%zu active session(s) · latest: %s", n, latest.c_str());
+            else    _snwprintf(txt, 255, L"Remote daemon running\nNo active remote session");
             SetDlgItemTextW(hwnd, 2, txt);
             InvalidateRect(GetDlgItem(hwnd, 1), NULL, FALSE);
             return 0;
@@ -233,7 +233,7 @@ static DWORD WINAPI RemoteUIThread(LPVOID) {
     RegisterClassW(&wc);
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    g_uiWnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, UI_CLASS, L"EasyGUI 远控",
+    g_uiWnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, UI_CLASS, L"EasyGUI Remote",
                               WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
                               work.right - 356, work.bottom - 470, 340, 428,
                               NULL, NULL, GetModuleHandleW(NULL), NULL);
@@ -269,7 +269,7 @@ static bool RunShell(const std::string& cmdUtf8, std::string& out, bool& ok, HAN
     MultiByteToWideChar(CP_UTF8, 0, cmdUtf8.c_str(), -1, &cmdline[0], wn);
     SECURITY_ATTRIBUTES sa{ sizeof(sa), NULL, TRUE };
     HANDLE outR = NULL, outW = NULL;
-    if (!CreatePipe(&outR, &outW, &sa, 0)) { out = "创建管道失败"; ok = false; return true; }
+    if (!CreatePipe(&outR, &outW, &sa, 0)) { out = "failed to create pipe"; ok = false; return true; }
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
@@ -284,7 +284,7 @@ static bool RunShell(const std::string& cmdUtf8, std::string& out, bool& ok, HAN
     if (!CreateProcessW(NULL, &full[0], NULL, NULL, TRUE,
                         CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, NULL, self, &si, &pi)) {
         CloseHandle(outR); CloseHandle(outW);
-        out = "cmd.exe 启动失败"; ok = false;
+        out = "failed to start cmd.exe"; ok = false;
         return true;
     }
     CloseHandle(outW);
@@ -357,13 +357,13 @@ static DWORD WINAPI ShellNoticeThread(LPVOID param) {
     wc.lpszClassName = L"EasyGUIRemoteNotice";
     RegisterClassW(&wc);
     wchar_t msg[1024];
-    _snwprintf(msg, 1023, L"⚠ 远控 shell 告示\n\n主机 %s 正在本机执行命令行：\n%s\n\n（15 秒后自动关闭）",
+    _snwprintf(msg, 1023, L"⚠ Remote shell notice\n\nHost %s is running a command line on this machine:\n%s\n\n(closes automatically in 15 seconds)",
                a->ip.c_str(), a->cmd.c_str());
     delete a;
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     // 标题避开 "EasyGUI 远控" 子串（activate 按 substring 匹配，撞名会激活错窗口）
-    HWND hwnd = CreateWindowExW(WS_EX_TOPMOST, L"EasyGUIRemoteNotice", L"远控 Shell 告示",
+    HWND hwnd = CreateWindowExW(WS_EX_TOPMOST, L"EasyGUIRemoteNotice", L"Remote Shell Notice",
                                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
                                 work.left + 40, work.top + 40, 480, 220,
                                 NULL, NULL, GetModuleHandleW(NULL), NULL);
@@ -385,7 +385,7 @@ static void HandleSession(SOCKET sock, const std::string& ip) {
     EgRemoteAudit(g_auditPath, "connect " + ip);
     std::vector<BYTE> salt, hash;
     if (!LoadAuth(salt, hash)) {
-        EgFrameSendText(sock, "ERR 被控端未设置密码（在被控机运行 easygui set password \"****\"）");
+        EgFrameSendText(sock, "ERR no password set on the controlled machine (run: easygui set password \"****\")");
         EgRemoteAudit(g_auditPath, "auth rejected: no password set, " + ip);
         return;
     }
@@ -413,7 +413,7 @@ static void HandleSession(SOCKET sock, const std::string& ip) {
     for (size_t i = 0; i < 64; i++)  // 恒时比较
         if ((replyHex[i] | 32) != (expectHex[i] | 32)) authOk = false;
     if (!authOk) {
-        EgFrameSendText(sock, "ERR 密码错误");
+        EgFrameSendText(sock, "ERR wrong password");
         EgRemoteAudit(g_auditPath, "auth FAILED " + ip);
         Sleep(300); // 轻微延迟，提高爆破成本
         return;
@@ -433,21 +433,21 @@ static void HandleSession(SOCKET sock, const std::string& ip) {
     std::string mode(modeFrame.data(), modeFrame.size());
     if (mode == "shell") {
         if (!g_shell) {
-            EgFrameSendText(sock, "ERR 被控端未开启 shell（daemon 需以 --shell 启动）");
+            EgFrameSendText(sock, "ERR shell not enabled on the controlled machine (daemon must run with --shell)");
             EgRemoteAudit(g_auditPath, "shell denied (disabled) " + ip);
             return;
         }
         EgFrameSendText(sock, "OK shell");
     }
     else if (mode == "auto") EgFrameSendText(sock, "OK auto");
-    else { EgFrameSendText(sock, "ERR 未知模式"); return; }
+    else { EgFrameSendText(sock, "ERR unknown mode"); return; }
     // 5) 注册会话（共享告示窗口据此显示状态/结束控制）
     SessionCtx* ctx = new SessionCtx();
     ctx->sock = sock;
     int wn = MultiByteToWideChar(CP_UTF8, 0, ip.c_str(), -1, NULL, 0);
     ctx->ip.resize(wn);
     MultiByteToWideChar(CP_UTF8, 0, ip.c_str(), -1, &ctx->ip[0], wn);
-    ctx->modeText = (mode == "shell") ? L"shell" : L"观察/操控屏幕";
+    ctx->modeText = (mode == "shell") ? L"shell" : L"observe/control screen";
     ctx->stopRequest = CreateEventW(NULL, TRUE, FALSE, NULL);
     ctx->shellJob = NULL;
     EnterCriticalSection(&g_sessionsCS);
@@ -459,7 +459,7 @@ static void HandleSession(SOCKET sock, const std::string& ip) {
     bool firstShell = true;
     for (;;) {
         if (WaitForSingleObject(ctx->stopRequest, 0) == WAIT_OBJECT_0) {
-            EgFrameSendText(sock, "\x01" "[被控端] 控制已被本机用户结束");
+            EgFrameSendText(sock, "\x01" "[controlled machine] control ended by the local user");
             EgRemoteAudit(g_auditPath, "session killed by user " + ip);
             break;
         }
@@ -480,7 +480,7 @@ static void HandleSession(SOCKET sock, const std::string& ip) {
                 wchar_t* w = new wchar_t[n > 0 ? n : 1];
                 if (n > 0) MultiByteToWideChar(CP_UTF8, 0, req.extra, -1, w, n);
                 PostMessageW(g_uiWnd, WM_APP + 1, (WPARAM)w, 0);
-                EgFrameSendText(sock, "\x02" "[OK] 已显示在共享告示窗口");
+                EgFrameSendText(sock, "\x02" "[OK] shown in the shared notice window");
                 continue;
             }
             int cls = EgRemoteClassify(req.cmd);
@@ -493,7 +493,7 @@ static void HandleSession(SOCKET sock, const std::string& ip) {
             std::string out; bool ok = false;
             if (!SendToEngine(req, out, ok)) {
                 ok = false;
-                out = "引擎不可达（远控端转发失败）";
+                out = "engine unreachable (remote forwarding failed)";
             }
             std::string payload;
             payload.push_back(ok ? '\x02' : '\x01'); // 0x02=ok 0x01=fail
@@ -519,7 +519,7 @@ static void HandleSession(SOCKET sock, const std::string& ip) {
             ctx->shellJob = NULL;
             std::string payload;
             payload.push_back(ok ? '\x02' : '\x01');
-            payload += out.empty() ? "(无输出)" : out;
+            payload += out.empty() ? "(no output)" : out;
             EgFrameSend(sock, payload.data(), (uint32_t)payload.size());
         }
     }
@@ -614,24 +614,24 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
             HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\EasyGUIRemoteExit");
             if (ev) {
                 SetEvent(ev); CloseHandle(ev);
-                OutW(L"[OK] 远控守护进程已请求退出\n");
+                OutW(L"[OK] remote daemon exit requested\n");
                 return 0;
             }
-            OutW(L"[ERROR] 未发现运行中的远控守护进程\n");
+            OutW(L"[ERROR] no running remote daemon found\n");
             return 1;
         }
         else if (a == L"--help" || a == L"-h") {
             OutW(L"easygui_remote.exe [--lan] [--port N] [--shell] [--stop]\n");
-            OutW(L"  --lan    绑 0.0.0.0 允许内网访问（默认仅 127.0.0.1）\n");
-            OutW(L"  --shell  允许 shell 类会话（默认关闭）\n");
-            OutW(L"  --stop   请求运行中的守护进程退出\n");
+            OutW(L"  --lan    bind 0.0.0.0 for LAN access (default 127.0.0.1 only)\n");
+            OutW(L"  --shell  allow shell sessions (disabled by default)\n");
+            OutW(L"  --stop   ask the running daemon to exit\n");
             return 0;
         }
     }
     // 单实例
     g_instMutex = CreateMutexW(NULL, TRUE, L"Local\\EasyGUIRemoteMutex");
     if (!g_instMutex || GetLastError() == ERROR_ALREADY_EXISTS) {
-        OutW(L"[ERROR] 远控守护进程已在运行\n");
+        OutW(L"[ERROR] remote daemon is already running\n");
         return 1;
     }
     g_stopEvent = CreateEventW(NULL, TRUE, FALSE, L"Local\\EasyGUIRemoteExit");
@@ -642,7 +642,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     // 密码就绪检查（未设密码不启动监听——观察/操控/shell 三档全要密码）
     std::vector<BYTE> salt, hash;
     if (!LoadAuth(salt, hash)) {
-        Die("远控需要先设置密码。\n\n在命令行运行：easygui set password \"****\"\n设置完成后重新启动守护进程。");
+        Die("Remote control requires a password first.\n\nRun in a terminal: easygui set password \"****\"\nThen restart the daemon.");
         return 1;
     }
     // TCP 监听
@@ -653,7 +653,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     addr.sin_addr.s_addr = g_lan ? INADDR_ANY : htonl(INADDR_LOOPBACK);
     if (bind(listenSock, (sockaddr*)&addr, sizeof(addr)) != 0) {
         char msg[128];
-        _snprintf(msg, 127, "TCP %u 端口绑定失败（WSA 错误 %d）", (unsigned)g_port, WSAGetLastError());
+        _snprintf(msg, 127, "TCP port %u bind failed (WSA error %d)", (unsigned)g_port, WSAGetLastError());
         Die(msg);
         return 1;
     }
@@ -667,10 +667,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     }
     {
         wchar_t info[200];
-        _snwprintf(info, 199, L"[INFO] 远控守护进程运行中：TCP %hs:%u%s%s\n",
+        _snwprintf(info, 199, L"[INFO] remote daemon running: TCP %hs:%u%s%s\n",
                    g_lan ? "0.0.0.0" : "127.0.0.1", (unsigned)g_port,
-                   g_lan ? L"（内网可达，UDP 3778 beacon 广播中）" : L"",
-                   g_shell ? L" shell=开" : L" shell=关");
+                   g_lan ? L" (LAN reachable, UDP 3778 beacon broadcasting)" : L"",
+                   g_shell ? L" shell=on" : L" shell=off");
         OutW(info);
     }
     // 接受循环（select 1s 超时轮询退出事件）
@@ -694,7 +694,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         if (WaitForSingleObject(g_stopEvent, 0) == WAIT_OBJECT_0) break;
     }
     EgRemoteAudit(g_auditPath, "daemon stop");
-    OutW(L"[OK] 远控守护进程已退出\n");
+    OutW(L"[OK] remote daemon has exited\n");
     WSACleanup();
     return 0;
 }

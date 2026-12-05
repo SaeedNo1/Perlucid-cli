@@ -89,9 +89,26 @@ Every command is one process, one line, exit code = success. Easy to shell out t
 | `scroll (up\|down) [n]` | Mouse wheel |
 | `js "code"` / `cdp "code"` / `cdpf "file.js"` / `cdpshot` | Run JS in a browser page (omnibox, DevTools Protocol) |
 | `telluser "markdown"` | Show an on-screen message to the human |
+| `record [--seconds N] [--fps F]` | Record a window event stream (appear/vanish/move/resize/title/icon/focus) + synced screen frames to `bin\records\` |
 | `mouse prefix` | Use the real cursor (smooth accelerate/decelerate) |
 | `loadmod` / `unloadmod` / `list mods` | Install and call `.egm` / DLL mods |
 | `status` / `install` / `uninstall` / `unlock` / `stop` | Management |
+
+### LAN remote control (opt-in, password-gated)
+
+```
+easygui set password "****"          # pure CLI: verify old password, hidden retype
+easygui install                      # autostart switches to the remote daemon once a password exists
+easygui remote list                  # discover hosts on the LAN (UDP beacon)
+easygui remote 192.168.1.5 tree --password "****"
+easygui remote 192.168.1.5 shell "tasklist" --password "****"
+```
+
+The remote daemon runs on the controlled machine, requires a challenge-response password for
+every action (observe / control / shell), logs everything to `audit.log`, shows a "being
+controlled" banner plus an on-screen **End control** button while a session is active, and
+asks for confirmation once before enabling shell sessions. The green glow only appears when
+the engine is actually driven — idle standby is completely invisible.
 
 App-specific adapters ship as mods (`mods/qq`, `mods/weixin`) — macros become plain commands:
 

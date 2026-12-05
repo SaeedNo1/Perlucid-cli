@@ -103,7 +103,7 @@ static void RenderFrame(HDC memDc, void* bits, long ox, long oy,
         DrawArrow(g, lx, ly, 1.25f, dragging, 255);
 
         if (labelAlpha > 0.02f && s_job && !s_job->name.empty()) {
-            std::wstring tag = s_job->drag ? L"拖动: " : L"点击: ";
+            std::wstring tag = s_job->drag ? L"Drag: " : L"Click: ";
             std::wstring nm = s_job->name;
             if (nm.size() > 42) nm = nm.substr(0, 42) + L"…";
             tag += nm;
@@ -370,7 +370,7 @@ static DWORD WINAPI OverlayThread(LPVOID) {
                 g.FillEllipse(&dot, 22.0f, 24.0f, 16.0f, 16.0f);
                 Gdiplus::Font f(L"Microsoft YaHei UI", 15.0f, Gdiplus::FontStyleBold);
                 Gdiplus::SolidBrush tb(Gdiplus::Color(240, 230, 238, 246));
-                const wchar_t* bannerText = L"Agent 正在使用 EasyGUI 控制您的电脑";
+                const wchar_t* bannerText = L"Agent is using EasyGUI to control your computer";
                 g.DrawString(bannerText, (INT)wcslen(bannerText), &f,
                              Gdiplus::PointF(50.0f, 17.0f), &tb);
             }

@@ -1,23 +1,26 @@
-﻿# weixin —— 微信适配模板（.egm 脚本模组）
+# weixin — WeChat adapter template (.egm script mod)
 
-`.egm` 是纯文本宏格式：把现成的 easygui 命令打包成一个宏，支持 `$参数` 替换。适合封装动作序列，不能创造新原语（需要创造原语请写 DLL 模组，参考 `mods/qq`）。
+`.egm` is a plain-text macro format: it packages existing easygui commands into one macro
+with `$param` substitution. Good for wrapping action sequences; it cannot create new
+primitives (for that, write a DLL mod — see `mods/qq`).
 
-## 安装
+## Install
 
 ```
 easygui loadmod "bin/mods/weixin/weixin.egm"
 easygui list mods
 ```
 
-## 使用
+## Usage
 
 ```
-easygui wx sendmsg "备注名" "内容"    :: 命名空间调用
-easygui sendmsg "备注名" "内容"       :: 裸调用（首个定义该宏的模组生效）
+easygui wx sendmsg "alias" "text"    :: namespaced call
+easygui sendmsg "alias" "text"       :: bare call (first mod defining the macro wins)
 easygui unloadmod "weixin"
 ```
 
-## 注意
+## Notes
 
-- 元素名按当前微信版本实测调优；搜索选择等交互如被拒绝，参考 qq 模组的做法（列表真实点击 + 验证）
-- 加载器会校验格式，出错时返回带行号的详细错误
+- Element names are tuned against the current WeChat version; if interactions such as
+  search selection get rejected, follow the qq mod's approach (real list click + verification)
+- The loader validates the format and returns detailed errors with line numbers

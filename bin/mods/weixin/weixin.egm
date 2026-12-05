@@ -1,13 +1,13 @@
 #easygui-mod
-# 微信 PC 版适配模组（同 QQNT 模组的规范化窗口方案）
-# 注意：此模组按 QQNT 实测经验编写，微信侧未逐项实测，坐标/元素名可能需按实际版本微调。
+# WeChat PC adaptation mod (same normalized-window approach as the QQNT mod)
+# Note: written from QQNT field experience; the WeChat side was not verified item by item — coordinates/element names may need tweaking for your version.
 #
-# 依赖：微信主窗口会被移到 (100,80) 并调整为 1544x1096
+# Requires: the WeChat main window is moved to (100,80) and resized to 1544x1096
 
 @name weixin
 @author EasyGUI
 @version 2.0
-@desc 微信 PC 版适配：打开会话、发送消息（中文粘贴）
+@desc WeChat PC adaptation: open chat, send message (paste via clipboard, CJK-safe)
 
 @macro normalize
 winmove "微信" (100,80)
@@ -15,8 +15,8 @@ winresize "微信" (1544,1096)
 activate "微信"
 wait(0.5)
 
-# 搜索并打开联系人（Ctrl+F 呼出搜索，粘贴关键词，Enter 选择）
-# 用法: weixin openchat "文件传输助手"
+# Search and open a contact (Ctrl+F opens search, paste keyword, Enter to select)
+# Usage: weixin openchat "File Transfer"
 @macro openchat $contact
 weixin normalize
 send "[Ctrl] f"
@@ -29,8 +29,8 @@ wait(1.5)
 send "[Enter]"
 wait(1.5)
 
-# 给联系人发送消息（中文走剪贴板粘贴）
-# 用法: weixin sendmsg "文件传输助手" "你好"
+# Send a message to a contact (text pasted via clipboard)
+# Usage: weixin sendmsg "File Transfer" "hello"
 @macro sendmsg $contact $text
 weixin openchat $contact
 mouse click at (900,1100)

@@ -385,7 +385,7 @@ static bool CdpRoundTrip(const std::string& wsUrl, const std::string& payload, s
         if (slash != std::string::npos) path = wsUrl.substr(slash);
     }
     SOCKET s = CdpConnect(ResolveCdpPort().c_str());
-    if (s == INVALID_SOCKET) { err = "无法连接 127.0.0.1:" + ResolveCdpPort() + "（浏览器需带 --remote-debugging-port=<端口> 启动）"; return false; }
+    if (s == INVALID_SOCKET) { err = "cannot connect to 127.0.0.1:" + ResolveCdpPort() + " (browser must be started with --remote-debugging-port=<port>)"; return false; }
 
     // 握手
     unsigned char keyraw[16];
@@ -435,7 +435,7 @@ static bool CdpEvaluate(const std::string& wsUrl, const std::string& code, std::
         std::string text, desc;
         if (JsonGetString(resp, "text", text)) {
             JsonGetString(resp, "description", desc);
-            out = "[JS异常] " + text + (desc.empty() ? "" : (": " + desc.substr(0, 800)));
+            out = "[JS exception] " + text + (desc.empty() ? "" : (": " + desc.substr(0, 800)));
             return false;
         }
     }
@@ -492,19 +492,19 @@ static bool B64Decode(const std::string& in, std::vector<unsigned char>& out) {
 static bool PickTarget(const std::string& urlMatch, CdpTarget& t, std::string& err) {
     std::string body;
     if (!HttpGetJson("/json", body)) {
-        err = "CDP 端口不可达：请用 msedge --remote-debugging-port=9222 重启浏览器";
+        err = "CDP port unreachable: restart the browser with msedge --remote-debugging-port=9222";
         return false;
     }
     std::vector<CdpTarget> targets;
     if (!ParseTargets(body, targets)) {
-        err = "CDP 未发现任何 page 目标";
+        err = "CDP: no page targets found";
         return false;
     }
     if (!urlMatch.empty() && urlMatch != "~") {
         for (auto& x : targets) {
             if (x.url.find(urlMatch) != std::string::npos) { t = x; return true; }
         }
-        err = "未找到 URL 包含 \"" + urlMatch + "\" 的标签页（共 " + std::to_string(targets.size()) + " 个）";
+        err = "no tab with URL containing \"" + urlMatch + "\" found (" + std::to_string(targets.size()) + " tabs total)";
         return false;
     }
     t = targets[0];
@@ -512,7 +512,7 @@ static bool PickTarget(const std::string& urlMatch, CdpTarget& t, std::string& e
 }
 
 bool EgCmdCdp(const std::string& urlMatch, const std::string& code, std::string& out) {
-    if (code.empty()) { out = "用法: cdp [url匹配子串] \"js代码\""; return false; }
+    if (code.empty()) { out = "usage: cdp [url substring] \"js code\""; return false; }
     CdpTarget t;
     std::string err;
     if (!PickTarget(urlMatch, t, err)) { out = err; return false; }
@@ -523,9 +523,9 @@ bool EgCmdCdp(const std::string& urlMatch, const std::string& code, std::string&
 }
 
 bool EgCmdCdpFile(const std::string& filePath, const std::string& urlMatch, std::string& out) {
-    if (filePath.empty() || filePath == "~") { out = "用法: cdpf \"js文件路径\" [url匹配子串]"; return false; }
+    if (filePath.empty() || filePath == "~") { out = "usage: cdpf \"js file path\" [url substring]"; return false; }
     HANDLE f = CreateFileW(EgUtf8ToWide(filePath).c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-    if (f == INVALID_HANDLE_VALUE) { out = "无法打开文件: " + filePath; return false; }
+    if (f == INVALID_HANDLE_VALUE) { out = "cannot open file: " + filePath; return false; }
     std::string code;
     char buf[65536];
     DWORD rd = 0;
@@ -555,7 +555,7 @@ bool EgCmdCdpFile(const std::string& filePath, const std::string& urlMatch, std:
 }
 
 bool EgCmdCdpShot(const std::string& savePath, const std::string& urlMatch, std::string& out) {
-    if (savePath.empty() || savePath == "~") { out = "用法: cdpshot \"保存路径.png\" [url匹配子串]"; return false; }
+    if (savePath.empty() || savePath == "~") { out = "usage: cdpshot \"save path.png\" [url substring]"; return false; }
     CdpTarget t;
     std::string err;
     if (!PickTarget(urlMatch, t, err)) { out = err; return false; }
@@ -563,15 +563,15 @@ bool EgCmdCdpShot(const std::string& savePath, const std::string& urlMatch, std:
     std::string resp;
     if (!CdpRoundTrip(t.wsUrl, payload, resp, err)) { out = err; return false; }
     std::string b64;
-    if (!JsonGetString(resp, "data", b64)) { out = "截图响应无 data 字段: " + resp.substr(0, 200); return false; }
+    if (!JsonGetString(resp, "data", b64)) { out = "screenshot response has no data field: " + resp.substr(0, 200); return false; }
     std::vector<unsigned char> png;
-    if (!B64Decode(b64, png)) { out = "base64 解码失败"; return false; }
+    if (!B64Decode(b64, png)) { out = "base64 decode failed"; return false; }
     HANDLE f = CreateFileW(EgUtf8ToWide(savePath).c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-    if (f == INVALID_HANDLE_VALUE) { out = "无法写入文件: " + savePath; return false; }
+    if (f == INVALID_HANDLE_VALUE) { out = "cannot write file: " + savePath; return false; }
     DWORD wr = 0;
     WriteFile(f, png.data(), (DWORD)png.size(), &wr, NULL);
     CloseHandle(f);
-    out = "[OK] 已保存 " + std::to_string(png.size()) + " 字节 -> " + savePath;
+    out = "[OK] saved " + std::to_string(png.size()) + " bytes -> " + savePath;
     return true;
 }
 
@@ -601,11 +601,11 @@ static bool ResolvePoint(const std::string& spec, const std::string& urlMatch,
                      "return 'x='+(r.left+r.width/2)+',y='+(r.top+r.height/2);})()";
     std::string out;
     if (!EgCmdCdp(urlMatch, js, out) || out.rfind("ERR:", 0) == 0) {
-        err = "元素未找到或页面不可达: " + spec + " (" + out + ")";
+        err = "element not found or page unreachable: " + spec + " (" + out + ")";
         return false;
     }
     if (sscanf(out.c_str(), "x=%lf,y=%lf", &ox, &oy) != 2) {
-        err = "坐标解析失败: " + out.substr(0, 200);
+        err = "failed to resolve coordinates: " + out.substr(0, 200);
         return false;
     }
     return true;
@@ -620,13 +620,13 @@ static bool DispatchMouse(const std::string& wsUrl, const char* type, double x, 
     std::string payload = std::string("{\"id\":1,\"method\":\"Input.dispatchMouseEvent\",\"params\":") + p + "}";
     std::string resp;
     if (!CdpRoundTrip(wsUrl, payload, resp, err)) return false;
-    if (resp.find("\"error\"") != std::string::npos) { err = "Input 域拒绝: " + resp.substr(0, 200); return false; }
+    if (resp.find("\"error\"") != std::string::npos) { err = "Input domain rejected: " + resp.substr(0, 200); return false; }
     return true;
 }
 
 // 受信点击：选择器或 "x,y" —— 滚入视口 -> 移动 -> 按下 -> 抬起
 bool EgCmdCdpClick(const std::string& spec, const std::string& urlMatch, std::string& out) {
-    if (spec.empty() || spec == "~") { out = "用法: cdpclick \"css选择器|x,y\" [url匹配子串]"; return false; }
+    if (spec.empty() || spec == "~") { out = "usage: cdpclick \"css selector|x,y\" [url substring]"; return false; }
     CdpTarget t;
     std::string err;
     if (!PickTarget(urlMatch, t, err)) { out = err; return false; }
@@ -647,7 +647,7 @@ bool EgCmdCdpClick(const std::string& spec, const std::string& urlMatch, std::st
 // 受信拖动：起点 -> 终点（各为选择器或 "x,y"），mousePressed + 插值移动 + mouseReleased
 bool EgCmdCdpDrag(const std::string& from, const std::string& to, const std::string& urlMatch, std::string& out) {
     if (from.empty() || to.empty() || from == "~" || to == "~") {
-        out = "用法: cdpdrag \"css选择器|x,y\" \"css选择器|x,y\" [url匹配子串]"; return false;
+        out = "usage: cdpdrag \"css selector|x,y\" \"css selector|x,y\" [url substring]"; return false;
     }
     CdpTarget t;
     std::string err;
@@ -673,7 +673,7 @@ bool EgCmdCdpDrag(const std::string& from, const std::string& to, const std::str
 
 // 受信文本输入：可选先点进元素获得焦点，然后 Input.insertText（IME 级插入，中文安全）
 bool EgCmdCdpType(const std::string& text, const std::string& selector, const std::string& urlMatch, std::string& out) {
-    if (text.empty()) { out = "用法: cdptype \"文本\" [\"css选择器\"] [url匹配子串]"; return false; }
+    if (text.empty()) { out = "usage: cdptype \"text\" [\"css selector\"] [url substring]"; return false; }
     CdpTarget t;
     std::string err;
     if (!PickTarget(urlMatch, t, err)) { out = err; return false; }
@@ -710,14 +710,14 @@ bool EgCmdCdpType(const std::string& text, const std::string& selector, const st
         out = err;
         return false;
     }
-    if (resp.find("\"error\"") != std::string::npos) { out = "insertText 拒绝: " + resp.substr(0, 200); return false; }
+    if (resp.find("\"error\"") != std::string::npos) { out = "insertText rejected: " + resp.substr(0, 200); return false; }
     out = "[OK] typed " + std::to_string(text.size()) + " bytes";
     return true;
 }
 
 // 元素查找：querySelectorAll dump（tag|文本片段|矩形），上限 20 条
 bool EgCmdCdpFind(const std::string& selector, const std::string& urlMatch, std::string& out) {
-    if (selector.empty() || selector == "~") { out = "用法: cdpfind \"css选择器\" [url匹配子串]"; return false; }
+    if (selector.empty() || selector == "~") { out = "usage: cdpfind \"css selector\" [url substring]"; return false; }
     std::string js = "(function(){var es=document.querySelectorAll(\"" + JsonEscape(selector) + "\");"
                      "var out=[];var n=Math.min(es.length,20);"
                      "for(var i=0;i<n;i++){var e=es[i];var r=e.getBoundingClientRect();"
@@ -744,12 +744,12 @@ bool EgCmdCdpText(const std::string& selector, const std::string& urlMatch, std:
 bool EgCmdCdpTabs(std::string& out) {
     std::string body;
     if (!HttpGetJson("/json", body)) {
-        out = "CDP 端口不可达：请用浏览器带 --remote-debugging-port=<端口> 启动";
+        out = "CDP port unreachable: start the browser with --remote-debugging-port=<port>";
         return false;
     }
     std::vector<CdpTarget> targets;
     ParseTargets(body, targets);
-    if (targets.empty()) { out = "CDP 未发现任何 page 目标"; return false; }
+    if (targets.empty()) { out = "CDP: no page targets found"; return false; }
     char line[1024];
     for (size_t i = 0; i < targets.size(); i++) {
         _snprintf(line, 1023, "[%zu] %s | %s", i, targets[i].url.c_str(), targets[i].title.c_str());
@@ -767,7 +767,7 @@ bool EgCmdCdpActivate(const std::string& urlMatch, std::string& out) {
     std::string payload = "{\"id\":1,\"method\":\"Page.bringToFront\",\"params\":{}}";
     std::string resp;
     if (!CdpRoundTrip(t.wsUrl, payload, resp, err)) { out = err; return false; }
-    if (resp.find("\"error\"") != std::string::npos) { out = "bringToFront 拒绝: " + resp.substr(0, 200); return false; }
+    if (resp.find("\"error\"") != std::string::npos) { out = "bringToFront rejected: " + resp.substr(0, 200); return false; }
     out = "[OK] activated: " + t.url.substr(0, 200);
     return true;
 }
