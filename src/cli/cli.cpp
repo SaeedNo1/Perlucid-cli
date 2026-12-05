@@ -16,6 +16,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
+#include "record.h"
 #include <tlhelp32.h>
 #include <stdio.h>
 #include <time.h>
@@ -930,6 +931,11 @@ static void ShowHelp() {
         L"      [--password \"****\"]           例: remote 192.168.1.5 tree --password \"abc\"\r\n"
         L"  remote <ip> shell \"命令\"           在被控端执行 cmd 命令（需守护进程以 --shell 启动）\r\n"
         L"                                    （观察/操控/shell 三档均需密码）\r\n"
+        L"\r\n"
+        L"桌面录制:\r\n"
+        L"  record [--seconds N] [--fps F]    录制窗口事件流（出现/消失/移动/尺寸/标题/图标/前台切换）\r\n"
+        L"      [--outdir DIR]                + 同步录屏帧（PNG），时间轴对齐；输出 bin\\records\\rec_*\r\n"
+        L"                                    （events.log + manifest.txt + frames\\；Ctrl+C 或关窗结束）\r\n"
         L"\r\n"
         L"会话锁: 同一时刻只允许一个会话操控（防多 agent 抢夺）；命令执行期间持锁，\r\n"
         L"  撞锁返回报错；锁空闲 180s 自动过期，stop/unlock 立即释放。\r\n"
@@ -2227,6 +2233,12 @@ int wmain(int argc, wchar_t** argv) {
                 return CmdSetPassword(argc >= 4 ? argv[3] : L"");
             PrintW(L"[ERROR] 用法: easygui set password \"****\"\r\n");
             return 1;
+        }
+        if (a1 == L"record") {
+            // 桌面录制：窗口事件流 + 同步录屏帧（纯监控，不碰引擎）
+            std::vector<std::wstring> ra;
+            for (int k = 2; k < argc; k++) ra.push_back(argv[k]);
+            return CmdRecord(ra);
         }
         if (a1 == L"remote") {
             // 远控命令族：list / serve / <ip> <命令...>
