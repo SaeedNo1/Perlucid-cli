@@ -11,13 +11,17 @@ important one.
 2. **Messages to the user go through `telluser "markdown"`** (rounded message window at the
    bottom-right: `# heading`, `- list`, `**bold**`, `` `code` ``, `\n` for newlines;
    draggable / scrollable / resizable). Do not spam the user with long terminal output.
-3. IME-sensitive text input: `clip "text"` + `send "[Ctrl] v"`, or `setvalue` (writes
+3. **Keep the user informed as you work** — don't go silent during long or multi-step
+   tasks. Proactively narrate progress: results achieved, difficulties hit, what you
+   need from the user. Send each milestone or blocker as a short `telluser` line as it
+   happens (not one giant summary at the end).
+4. IME-sensitive text input: `clip "text"` + `send "[Ctrl] v"`, or `setvalue` (writes
    directly, no focus needed). Web editors (MathQuill / DevTools prompt): `sendpost "text"`.
-4. Verify every step: `snapshot --b64` (see the screen) or `gettext` / `js` (read state).
+5. Verify every step: `snapshot --b64` (see the screen) or `gettext` / `js` (read state).
    Never trust a bare OK.
-5. Window titles change — re-`activate` with a short substring before acting. UAC prompts
+6. Window titles change — re-`activate` with a short substring before acting. UAC prompts
    cannot be automated; ask the user to click them.
-6. **Session lock**: only one session may drive the GUI at a time (prevents multiple agents
+7. **Session lock**: only one session may drive the GUI at a time (prevents multiple agents
    from fighting). Hitting the lock returns "another Perlucid session is running" — wait for
    it to finish, or with the user's consent run `perlucid unlock`. The lock expires after
    180 s idle, so it cannot deadlock; `perlucid stop` releases it.
