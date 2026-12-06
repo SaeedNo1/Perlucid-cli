@@ -113,6 +113,86 @@ the engine is actually driven — idle standby is completely invisible.
 Browser automation needs no mod — the built-in CDP command family (`cdp`, `cdpclick`,
 `cdpfind`, `cdptabs`, ...) drives Chrome/Edge/Chromium directly.
 
+## Writing mods
+
+Two flavors, installed into `bin\mods\` and listed by `perlucid list mods`.
+
+### Script mods (`.plmod`) — the easy way
+
+A plain-text macro pack. First line must be the `#perlucid-mod` header, then directives
+(`@name` required) and macro blocks; `#` lines are comments:
+
+```
+#perlucid-mod
+@name mymod
+@author you
+@version 1.0
+@desc Wrap a repetitive GUI sequence into one command
+
+# one macro = one new command; $params expand automatically
+@macro deploy $app
+waitfor "Setup" 20
+click "Next"
+setvalue "path box" "$app"
+send "[Enter]"
+
+# macros can call other macros
+@macro deployall
+mymod deploy "C:\build\out.msi"
+mymod deploy "C:\build\out.zip"
+```
+
+Validate, install and use — macros become plain commands (namespaced `mymod deploy ...`
+or bare `deploy ...` if unambiguous):
+
+```powershell
+perlucid loadmod "mymod.plmod"     # syntax/conflict-checked, errors cite line numbers
+perlucid list mods
+perlucid mymod deploy "C:\build\out.msi"
+perlucid unloadmod "mymod"
+```
+
+Rules: macro names must not clash with built-in commands (letters/digits/`_`/`-`, max 48
+chars); a macro body must be non-empty; a macro can invoke built-ins and other macros.
+
+### DLL mods — full logic
+
+A DLL dropped into `bin\mods\` (top level or a subfolder per mod) is loaded by the engine
+at startup. It must export two symbols:
+
+```cpp
+// perlucid_mod.cpp — build:
+//   g++ -std=c++17 -O2 -municode -shared -o bin\mods\perlucid_mod.dll perlucid_mod.cpp -I src\common
+#include "eg_ipc.h"   // src/common/eg_ipc.h — EgModApi + export signatures
+#include <cstring>
+
+static const wchar_t* EgModName() { return L"mymod"; }   // required export
+
+extern "C" __declspec(dllexport) int EgModExec(
+    const wchar_t* macro, int argc, const wchar_t** argv,
+    const EgModApi* api, char* outUtf8, int outCap) {     // required export
+    if (wcscmp(macro, L"greet") == 0) {
+        // api->findFast / api->focusClick / api->setValueW / api->sendTextW /
+        // api->sendChordW / api->clipSetW / api->treeFindText / api->log ...
+        _snprintf(outUtf8, outCap, "hello %ls (%d args)", argc ? argv[0] : L"", argc);
+        return 1;   // 1 = success
+    }
+    return 0;
+}
+```
+
+`EgModApi` (version 1, see `src/common/eg_ipc.h`) exposes the engine's low-level
+primitives: UIA element resolve/release, Invoke/ValuePattern, real-cursor click and
+coordinate click, keyboard text and chord input, clipboard, deep element search and
+engine logging — so a DLL mod can implement any app-specific logic that macros can't
+express. Call it as `perlucid <modname> <macro> "args..."` (output goes to `outUtf8`).
+
+### Share your mods
+
+Built an adapter for an app others use? Please open an **issue** (or a PR) with the
+`.plmod` file or DLL source attached — good mods will be linked in the README. Mods are
+code: review anything before you load it, exactly like running a script from the internet.
+
 ## How it works
 
 ```
