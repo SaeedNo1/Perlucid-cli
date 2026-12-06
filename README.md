@@ -43,7 +43,7 @@ One call replaces a screenshot, and the target stays stable as long as the UI tr
 
 ## Install
 
-**Download a release** — grab the zip from [Releases](https://github.com/SaeedNo1/perlucid-cli/releases), extract anywhere, then:
+**Download a release** — grab the zip from [Releases](https://github.com/Astropsychology/Perlucid-cli/releases), extract anywhere, then:
 
 ```
 perlucid install
