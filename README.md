@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/logo.png" alt="Perlucid logo" width="220"></p>
+<img align="right" src="assets/logo.png" alt="Perlucid logo" width="120">
 
 # Perlucid
 
