@@ -31,11 +31,6 @@ if not exist "%OUTDIR%\remote" mkdir "%OUTDIR%\remote"
 %GCC% %CXXFLAGS% -Wl,--subsystem,windows -o "%OUTDIR%\remote\perlucid_remote.exe" "%~dp0src\remote\remote.cpp" ^
   %INC% -luser32 -lgdi32 -ladvapi32 -lshell32 -lws2_32 || exit /b 1
 
-rem --- mods（可选）：有源码就顺手编译，缺源码不报错 ---
-if exist "%~dp0bin\mods\qq\qqmod.cpp" (
-  echo [mod] mods\qq\qqmod.dll ...
-  %GCC% %CXXFLAGS% -shared -o "%OUTDIR%\mods\qq\qqmod.dll" "%~dp0bin\mods\qq\qqmod.cpp" %INC% -luser32 || exit /b 1
-)
 echo.
 echo Build OK -^> %OUTDIR%
 endlocal

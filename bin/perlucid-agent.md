@@ -54,8 +54,7 @@ Wrap the whole command in single quotes in PowerShell: `perlucid 'click "OK"'`
 | `cdptabs` / `cdpactivate "url-match"` | List all tabs (url\|title) / bring a tab to the front |
 | `telluser "markdown"` | Message the user (message window) |
 | `record [--seconds N] [--fps F]` | Record a window event stream + synced screen frames to `bin\records\` |
-| `loadmod "path"` / `unloadmod "name"` / `list mods` | Install / remove / list mods |
-| `qq chat "name"` etc. | DLL mods (run inside the engine, arbitrary logic); `qq sendmsg "name" "text"` verifies the chat title before typing |
+| `loadmod "path"` / `unloadmod "name"` / `list mods` | Install / remove / list mods (browser automation needs no mod — use the built-in `cdp` family) |
 
 ## Management
 

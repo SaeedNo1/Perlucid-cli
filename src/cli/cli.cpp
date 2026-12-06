@@ -945,7 +945,6 @@ static void ShowHelp() {
         L"  unloadmod \"mod name\"              Uninstall a mod\r\n"
         L"  list mods                         List installed mods and their macro signatures\r\n"
         L"  Mod macros can be used directly as commands ($params expand automatically); same-named macros are called with a namespace:\r\n"
-        L"    qq sendmsg \"Zhang San\" \"Hello\"    or bare name    sendmsg \"Zhang San\" \"Hello\"\r\n"
         L"\r\n"
         L"Supports QT/WIN32/WPF/Electron and any framework exposing UIA. Cursorless operation by default.\r\n");
 }

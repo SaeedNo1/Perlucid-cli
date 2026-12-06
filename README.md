@@ -110,11 +110,8 @@ controlled" banner plus an on-screen **End control** button while a session is a
 asks for confirmation once before enabling shell sessions. The green glow only appears when
 the engine is actually driven — idle standby is completely invisible.
 
-App-specific adapters ship as mods (`mods/qq`, `mods/weixin`) — macros become plain commands:
-
-```powershell
-perlucid qq sendmsg "Alice" "hi"
-```
+Browser automation needs no mod — the built-in CDP command family (`cdp`, `cdpclick`,
+`cdpfind`, `cdptabs`, ...) drives Chrome/Edge/Chromium directly.
 
 ## How it works
 
