@@ -17,8 +17,8 @@
 #include <stdio.h>
 #include <string>
 #include <vector>
-#include "eg_ipc.h"
-#include "eg_remote.h"
+#include "perlucid_ipc.h"
+#include "perlucid_remote.h"
 
 // ---------------- 全局配置 ----------------
 static bool  g_lan = false;        // --lan：绑 0.0.0.0（默认仅回环）

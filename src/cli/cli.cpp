@@ -22,8 +22,8 @@
 #include <time.h>
 #include <string>
 #include <vector>
-#include "eg_ipc.h"
-#include "eg_remote.h" // 远控 wire 协议（含 winsock2，须在 LEAN_AND_MEAN 下）
+#include "perlucid_ipc.h"
+#include "perlucid_remote.h" // 远控 wire 协议（含 winsock2，须在 LEAN_AND_MEAN 下）
 
 // ---------------- 控制台 UTF-16 输入输出 ----------------
 static bool g_stdoutIsConsole = true;

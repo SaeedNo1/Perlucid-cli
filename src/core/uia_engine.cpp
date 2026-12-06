@@ -6,7 +6,7 @@
 #include <uiautomation.h>
 #include <stdio.h>
 #include <stdarg.h>
-#include "eg_ipc.h"
+#include "perlucid_ipc.h"
 #include "uia_engine.h"
 #include "mouse.h"
 #include "screen.h"
@@ -1823,7 +1823,7 @@ bool EgCmdGetImage(const std::string& path, const std::string& name, std::string
 // 模组 dll 放在引擎同级 mods\ 目录，导出 EgModName / EgModExec。
 // 引擎把底层原语（UIA 解析/Invoke/ValuePattern/真实点击/键盘/剪贴板/深搜矩形）
 // 以函数指针表（EgModApi）传入；模组在引擎进程内可任意调用 Win32 API。
-#include "eg_ipc.h"
+#include "perlucid_ipc.h"
 
 // ---- 元素 cookie 生命周期 ----
 static std::vector<IUIAutomationElement*> g_modElems;

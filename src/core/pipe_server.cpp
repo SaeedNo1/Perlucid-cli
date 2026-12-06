@@ -4,7 +4,7 @@
 #include <sddl.h>
 #include <stdio.h>
 #include <vector>
-#include "eg_ipc.h"
+#include "perlucid_ipc.h"
 #include "uia_engine.h"
 #include "overlay.h"
 #include "telluser.h"

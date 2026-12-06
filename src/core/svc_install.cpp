@@ -6,7 +6,7 @@
 #include <windows.h>
 #include <tlhelp32.h>
 #include <stdio.h>
-#include "eg_ipc.h"
+#include "perlucid_ipc.h"
 #include "uia_engine.h"
 
 #define EG_RUN_KEY   L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
