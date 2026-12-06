@@ -1,4 +1,6 @@
-# perlucid
+<p align="center"><img src="assets/logo.png" alt="Perlucid logo" width="220"></p>
+
+# Perlucid
 
 **Turn the Windows GUI into a filesystem — drive any desktop app from the command line. Built for AI agents.**
 

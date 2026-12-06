@@ -24,7 +24,8 @@ echo [2/4] perlucid_engine.exe ...
 %GCC% %CXXFLAGS% -Wl,--subsystem,windows -o "%OUTDIR%\perlucid_engine.exe" "%~dp0src\engine\engine.cpp" -lole32 -luser32 || exit /b 1
 
 echo [3/4] perlucid.exe ...
-%GCC% %CXXFLAGS% -o "%OUTDIR%\perlucid.exe" "%~dp0src\cli\cli.cpp" "%~dp0src\cli\record.cpp" %INC% -luser32 -lgdi32 -ladvapi32 -lshell32 -lws2_32 -ldwmapi -lgdiplus || exit /b 1
+windres -O coff -o "%TEMP%\appicon_res.o" "%~dp0src\cli\appicon.rc" || exit /b 1
+%GCC% %CXXFLAGS% -o "%OUTDIR%\perlucid.exe" "%~dp0src\cli\cli.cpp" "%~dp0src\cli\record.cpp" "%TEMP%\appicon_res.o" %INC% -luser32 -lgdi32 -ladvapi32 -lshell32 -lws2_32 -ldwmapi -lgdiplus || exit /b 1
 
 echo [4/4] remote\perlucid_remote.exe ...
 if not exist "%OUTDIR%\remote" mkdir "%OUTDIR%\remote"
