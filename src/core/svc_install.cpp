@@ -10,18 +10,18 @@
 #include "uia_engine.h"
 
 #define EG_RUN_KEY   L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
-#define EG_RUN_VALUE    L"GreenlitEngine"
-#define EG_RUN_VALUE_R  L"GreenlitRemote"
-#define EG_SERVICE_NAME L"GreenlitSvc"
+#define EG_RUN_VALUE    L"PerlucidEngine"
+#define EG_RUN_VALUE_R  L"PerlucidRemote"
+#define EG_SERVICE_NAME L"PerlucidSvc"
 
 static std::wstring ExeDir() {
     wchar_t mod[MAX_PATH]; GetModuleFileNameW(NULL, mod, MAX_PATH);
     wchar_t* slash = wcsrchr(mod, L'\\'); if (slash) *slash = 0;
     return mod;
 }
-static std::wstring EnginePath() { return ExeDir() + L"\\greenlit_engine.exe"; }
+static std::wstring EnginePath() { return ExeDir() + L"\\perlucid_engine.exe"; }
 // 远控待机项：daemon + 密码都就绪才自启 daemon（待机零绿光，绿光只在被控会话出现）
-static std::wstring RemoteDaemonPath() { return ExeDir() + L"\\remote\\greenlit_remote.exe"; }
+static std::wstring RemoteDaemonPath() { return ExeDir() + L"\\remote\\perlucid_remote.exe"; }
 static std::wstring RemoteAuthPath() { return ExeDir() + L"\\remote\\auth.dat"; }
 static bool RemoteReady() {
     return GetFileAttributesW(RemoteDaemonPath().c_str()) != INVALID_FILE_ATTRIBUTES &&
@@ -46,7 +46,7 @@ static bool SpawnDaemon() {
 static bool SpawnEngineBg() {
     std::wstring exe = EnginePath();
     if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        EgLog("install: greenlit_engine.exe missing at %s", exe.c_str());
+        EgLog("install: perlucid_engine.exe missing at %s", exe.c_str());
         return false;
     }
     std::wstring cmd = L"\"" + exe + L"\" --bg";
@@ -71,7 +71,7 @@ static void KillEngineProcesses() {
     pe.dwSize = sizeof(pe);
     if (Process32FirstW(snap, &pe)) {
         do {
-            if (_wcsicmp(pe.szExeFile, L"greenlit_engine.exe") == 0) {
+            if (_wcsicmp(pe.szExeFile, L"perlucid_engine.exe") == 0) {
                 HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pe.th32ProcessID);
                 if (h) { TerminateProcess(h, 0); CloseHandle(h); }
             }
@@ -142,7 +142,7 @@ HRESULT EgUninstallService() {
     }
     KillEngineProcesses();
     // daemon：请求优雅退出（命名事件）
-    HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\GreenlitRemoteExit");
+    HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\PerlucidRemoteExit");
     if (ev) { SetEvent(ev); CloseHandle(ev); }
     SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_ALL_ACCESS);
     if (scm) {

@@ -267,12 +267,12 @@ static void RenderView(HDC measureDc) {
     g.FillPath(&bg, &pth);
     g.SetClip(&pth);
 
-    // 固定标题条：绿点 + "Greenlit Agent" + 分隔线
+    // 固定标题条：绿点 + "Perlucid Agent" + 分隔线
     Gdiplus::SolidBrush dot(Gdiplus::Color(255, 70, 230, 120));
     g.FillEllipse(&dot, (Gdiplus::REAL)TU_MARGIN, 15.0f, 10.0f, 10.0f);
     Gdiplus::Font fTitle(L"Microsoft YaHei UI", 11.0f, Gdiplus::FontStyleBold);
     Gdiplus::SolidBrush tb(Gdiplus::Color(220, 160, 210, 180));
-    g.DrawString(L"Greenlit Agent", 13, &fTitle, Gdiplus::PointF((Gdiplus::REAL)TU_MARGIN + 16.0f, 11.0f), &tb);
+    g.DrawString(L"Perlucid Agent", 13, &fTitle, Gdiplus::PointF((Gdiplus::REAL)TU_MARGIN + 16.0f, 11.0f), &tb);
     Gdiplus::Pen sep(Gdiplus::Color(120, 70, 78, 92), 1.0f);
     g.DrawLine(&sep, 0.0f, (Gdiplus::REAL)TU_HEADER_H - 8, W, (Gdiplus::REAL)TU_HEADER_H - 8);
 
@@ -361,7 +361,7 @@ static DWORD WINAPI TellUserThread(LPVOID) {
     GdipEnsureStarted();
     WNDCLASSW wc{};
     wc.lpfnWndProc = TuWndProc;
-    wc.lpszClassName = L"GreenlitTellUser";
+    wc.lpszClassName = L"PerlucidTellUser";
     wc.hInstance = GetModuleHandleW(NULL);
     RegisterClassW(&wc);
     g_tu = CreateWindowExW(

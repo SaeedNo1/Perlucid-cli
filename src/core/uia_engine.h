@@ -1,4 +1,4 @@
-// Greenlit-core.dll UIA 引擎接口
+// Perlucid-core.dll UIA 引擎接口
 #pragma once
 #include <string>
 #include <vector>

@@ -1,8 +1,8 @@
-// greenlit.exe：CLI 前端
+// perlucid.exe：CLI 前端
 // 用法：
-//   greenlit                        进入交互 Shell（提示符 greenlit ~/窗口/子元素>）
-//   greenlit <命令>                 单命令执行，本次会话默认 activate ~
-//   greenlit help|status|install|uninstall
+//   perlucid                        进入交互 Shell（提示符 perlucid ~/窗口/子元素>）
+//   perlucid <命令>                 单命令执行，本次会话默认 activate ~
+//   perlucid help|status|install|uninstall
 // 命令语法（与 PowerShell 风格一致，支持引号紧贴如 at"name"）：
 //   list windows | list element | list image
 //   activate ~ | activate "窗口或元素名"（别名 cd）
@@ -153,7 +153,7 @@ typedef HRESULT (*CoreFn)();
 static bool CallCoreExport(const wchar_t* fnName) {
     wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
     wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
-    wchar_t dll[MAX_PATH]; _snwprintf(dll, MAX_PATH - 1, L"%s\\greenlit_core.dll", dir);
+    wchar_t dll[MAX_PATH]; _snwprintf(dll, MAX_PATH - 1, L"%s\\perlucid_core.dll", dir);
     HMODULE core = LoadLibraryW(dll);
     if (!core) return false;
     CoreFn f = (CoreFn)GetProcAddress(core, "EgInstallService");
@@ -170,7 +170,7 @@ static bool g_engineNewlySpawned = false; // 本次进程拉起了引擎 → 需
 static bool SpawnEngine() {
     wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
     wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
-    std::wstring cmd = std::wstring(L"\"") + dir + L"\\greenlit_engine.exe\" --bg";
+    std::wstring cmd = std::wstring(L"\"") + dir + L"\\perlucid_engine.exe\" --bg";
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
@@ -195,8 +195,8 @@ static std::wstring SessionLockPath() {
     wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
     return std::wstring(dir) + L"\\session.lock";
 }
-// PID 是否为存活的 greenlit.exe 进程（防 PID 复用误判 + 防死进程僵尸锁）
-static bool ProcIsGreenlit(DWORD pid) {
+// PID 是否为存活的 perlucid.exe 进程（防 PID 复用误判 + 防死进程僵尸锁）
+static bool ProcIsPerlucid(DWORD pid) {
     if (!pid) return false;
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!h) return false;
@@ -206,7 +206,7 @@ static bool ProcIsGreenlit(DWORD pid) {
     CloseHandle(h);
     if (!ok) return false;
     size_t len = wcslen(name);
-    const wchar_t* suffix = L"greenlit.exe";
+    const wchar_t* suffix = L"perlucid.exe";
     size_t sl = wcslen(suffix);
     if (len < sl) return false;
     return _wcsicmp(name + len - sl, suffix) == 0;
@@ -251,13 +251,13 @@ static bool AcquireSessionLock(std::wstring& outErr) {
         if (ReadLockFile(pid, lastTs)) {
             __time64_t now = time(NULL);
             bool fresh = (now - lastTs) < SESSION_TTL_SEC;
-            bool ownerAlive = (pid != GetCurrentProcessId() && ProcIsGreenlit(pid));
+            bool ownerAlive = (pid != GetCurrentProcessId() && ProcIsPerlucid(pid));
             if (fresh && ownerAlive) {
                 wchar_t msg[512];
                 _snwprintf(msg, 511,
-                    L"[ERROR] Another Greenlit session is running (PID %lu, idle %lld seconds)\r\n"
+                    L"[ERROR] Another Perlucid session is running (PID %lu, idle %lld seconds)\r\n"
                     L"Multiple agents controlling at once will fight over windows and focus. Wait for the other session to finish,\r\n"
-                    L"or run greenlit unlock to force-release it (the other session's in-progress operations may be interrupted).\r\n"
+                    L"or run perlucid unlock to force-release it (the other session's in-progress operations may be interrupted).\r\n"
                     L"The lock auto-expires after being idle for more than %ld seconds; zombie sessions cannot hold it forever.\r\n",
                     (unsigned long)pid, (long long)(now - lastTs), SESSION_TTL_SEC);
                 outErr = msg;
@@ -290,8 +290,8 @@ static bool AcquireSessionLock(std::wstring& outErr) {
     return false;
 }
 
-// 初次唤起引擎时返回 agent 须知（bin\greenlit-agent.md）
-// 打印频率：每次工具生命周期只打一次（标记文件记录），greenlit stop 关闭工具时删标记，下次启动重新打
+// 初次唤起引擎时返回 agent 须知（bin\perlucid-agent.md）
+// 打印频率：每次工具生命周期只打一次（标记文件记录），perlucid stop 关闭工具时删标记，下次启动重新打
 static std::wstring AgentIntroFlagPath() {
     wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
     wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
@@ -305,7 +305,7 @@ static void PrintAgentIntro() {
     if (GetFileAttributesW(flag.c_str()) != INVALID_FILE_ATTRIBUTES) return; // 本次生命周期已打印过
     wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
     wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
-    wchar_t path[MAX_PATH]; _snwprintf(path, MAX_PATH - 1, L"%s\\greenlit-agent.md", dir);
+    wchar_t path[MAX_PATH]; _snwprintf(path, MAX_PATH - 1, L"%s\\perlucid-agent.md", dir);
     HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (f == INVALID_HANDLE_VALUE) return;
     DWORD sz = GetFileSize(f, NULL);
@@ -316,7 +316,7 @@ static void PrintAgentIntro() {
         const char* p = buf.data();
         DWORD n = rd;
         if (n >= 3 && (BYTE)p[0] == 0xEF && (BYTE)p[1] == 0xBB && (BYTE)p[2] == 0xBF) { p += 3; n -= 3; } // 去 BOM
-        PrintW(L"\r\n========== Greenlit Agent Notice (first response after tool startup) ==========\r\n");
+        PrintW(L"\r\n========== Perlucid Agent Notice (first response after tool startup) ==========\r\n");
         PrintUtf8(std::string(p, n));
         PrintW(L"======================================================\r\n\r\n");
         // 写标记（stop 时删除，下次启动重新打印）
@@ -445,9 +445,9 @@ static bool CdpLocal(const char* fnName, const char* a, const char* b, std::stri
     if (g_remoteSock != INVALID_SOCKET) return CdpRemoteTransmit(fnName, a, b, out);
     wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
     wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
-    wchar_t dll[MAX_PATH]; _snwprintf(dll, MAX_PATH - 1, L"%s\\greenlit_core.dll", dir);
+    wchar_t dll[MAX_PATH]; _snwprintf(dll, MAX_PATH - 1, L"%s\\perlucid_core.dll", dir);
     HMODULE core = LoadLibraryW(dll);
-    if (!core) { PrintW(L"[ERROR] Failed to load greenlit_core.dll\r\n"); return false; }
+    if (!core) { PrintW(L"[ERROR] Failed to load perlucid_core.dll\r\n"); return false; }
     CdpFn2 f = (CdpFn2)GetProcAddress(core, fnName);
     if (!f) { PrintW(L"[ERROR] CDP export function not found\r\n"); FreeLibrary(core); return false; }
     char buf[65536] = "";
@@ -472,8 +472,8 @@ static bool SendSimple(const char* cmd, const char* arg1, const char* arg2,
     req.x = x; req.y = y; req.a = a; req.b = b;
     std::string resp; bool rok = false;
     if (!SendRequest(req, resp, rok)) {
-        PrintW(L"[ERROR] Cannot connect to the Greenlit engine (auto-spawn failed)\r\n");
-        PrintW(L"TIP: Run `greenlit install` to configure login autostart, or run greenlit_engine.exe --console manually to debug\r\n");
+        PrintW(L"[ERROR] Cannot connect to the Perlucid engine (auto-spawn failed)\r\n");
+        PrintW(L"TIP: Run `perlucid install` to configure login autostart, or run perlucid_engine.exe --console manually to debug\r\n");
         return false;
     }
     PrintUtf8(resp);
@@ -499,7 +499,7 @@ static void AddDirToUserPath() {
     // 广播环境变量变更，使新开的 cmd/PowerShell 立即可用
     DWORD_PTR res = 0;
     SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM)L"Environment", SMTO_ABORTIFHUNG, 2000, &res);
-    PrintW(L"[OK] Greenlit directory added to the user PATH environment variable (takes effect in newly opened terminals)\r\n");
+    PrintW(L"[OK] Perlucid directory added to the user PATH environment variable (takes effect in newly opened terminals)\r\n");
 }
 static void RemoveDirFromUserPath() {
     wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
@@ -519,7 +519,7 @@ static void RemoveDirFromUserPath() {
     RegCloseKey(key);
     DWORD_PTR res = 0;
     SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM)L"Environment", SMTO_ABORTIFHUNG, 2000, &res);
-    PrintW(L"[OK] Greenlit directory removed from the user PATH\r\n");
+    PrintW(L"[OK] Perlucid directory removed from the user PATH\r\n");
 }
 
 // ---------------- 顶层管理命令 ----------------
@@ -581,7 +581,7 @@ static bool CliReadAuth(const std::wstring& authPath, std::vector<BYTE>& salt, s
     return salt.size() == 16 && hash.size() == 32;
 }
 
-// ---- greenlit set password "****"（纯 CLI：改密码验证当前密码 + 重输确认，不弹任何窗口）----
+// ---- perlucid set password "****"（纯 CLI：改密码验证当前密码 + 重输确认，不弹任何窗口）----
 static int CmdSetPassword(const wchar_t* pwd) {
     std::wstring pw = pwd ? pwd : L"";
     wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
@@ -631,11 +631,11 @@ static int CmdSetPassword(const wchar_t* pwd) {
     WriteFile(f, line.data(), (DWORD)line.size(), &wr, NULL);
     CloseHandle(f);
     PrintW(L"[OK] Remote control password set (bin\\remote\\auth.dat, only salt+hash stored, never plaintext; takes effect immediately for the running daemon)\r\n");
-    PrintW(L"TIP: Run greenlit remote serve [--lan] [--shell] to start the daemon\r\n");
+    PrintW(L"TIP: Run perlucid remote serve [--lan] [--shell] to start the daemon\r\n");
     return 0;
 }
 
-// ---- greenlit remote list：收 UDP beacon（2.5s），列内网已开启远控的主机 ----
+// ---- perlucid remote list：收 UDP beacon（2.5s），列内网已开启远控的主机 ----
 static int CmdRemoteList() {
     WsaOnce();
     SOCKET udp = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -651,7 +651,7 @@ static int CmdRemoteList() {
         closesocket(udp);
         return 1;
     }
-    PrintW(L"Discovering Greenlit remote control hosts on the LAN (6s, covering one beacon cycle)...\r\n\r\n");
+    PrintW(L"Discovering Perlucid remote control hosts on the LAN (6s, covering one beacon cycle)...\r\n\r\n");
     PrintW(L"IP address         Hostname            TCP port Password shell\r\n");
     PrintW(L"-----------------------------------------------------------------\r\n");
     char buf[512];
@@ -700,23 +700,23 @@ static int CmdRemoteList() {
         PrintW(row);
         found++;
     }
-    if (!found) PrintW(L"(No hosts found - the controlled machine needs to run greenlit remote serve --lan)\r\n");
-    else PrintW(L"\r\nConnect example: greenlit remote <IP> tree --password \"****\"\r\n");
+    if (!found) PrintW(L"(No hosts found - the controlled machine needs to run perlucid remote serve --lan)\r\n");
+    else PrintW(L"\r\nConnect example: perlucid remote <IP> tree --password \"****\"\r\n");
     closesocket(udp);
     return 0;
 }
 
-// ---- greenlit remote serve [--lan] [--shell]：拉起常驻守护进程 ----
+// ---- perlucid remote serve [--lan] [--shell]：拉起常驻守护进程 ----
 static int CmdRemoteServe(const std::vector<std::wstring>& opts) {
     wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
     wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
-    std::wstring exe = std::wstring(dir) + L"\\remote\\greenlit_remote.exe";
+    std::wstring exe = std::wstring(dir) + L"\\remote\\perlucid_remote.exe";
     if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        PrintW(L"[ERROR] bin\\remote\\greenlit_remote.exe not found (run build.bat first)\r\n");
+        PrintW(L"[ERROR] bin\\remote\\perlucid_remote.exe not found (run build.bat first)\r\n");
         return 1;
     }
     // 已在运行检测（互斥体）
-    HANDLE m = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\GreenlitRemoteMutex");
+    HANDLE m = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\PerlucidRemoteMutex");
     if (m) {
         CloseHandle(m);
         PrintW(L"[TIP] Remote control daemon is already running\r\n");
@@ -735,7 +735,7 @@ static int CmdRemoteServe(const std::vector<std::wstring>& opts) {
     }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    PrintW(L"[OK] Remote control daemon started (bin\\remote\\greenlit_remote.exe)\r\n");
+    PrintW(L"[OK] Remote control daemon started (bin\\remote\\perlucid_remote.exe)\r\n");
     PrintW(L"Visible on the controlled machine: engine green glow + a red \"End Control\" button window per session + audit.log auditing\r\n");
     return 0;
 }
@@ -780,7 +780,7 @@ static bool RemoteConnect(const wchar_t* hostPort, const wchar_t* pwdW, const ch
     std::string challenge(ch.data(), ch.size());
     if (challenge.rfind(EG_REMOTE_BANNER " ", 0) != 0) {
         closesocket(s);
-        err = L"Peer is not an Greenlit remote control service";
+        err = L"Peer is not an Perlucid remote control service";
         return false;
     }
     size_t sp1 = challenge.find(' '), sp2 = challenge.find(' ', sp1 + 1);
@@ -816,7 +816,7 @@ static bool RemoteConnect(const wchar_t* hostPort, const wchar_t* pwdW, const ch
     return true;
 }
 
-// ---- greenlit remote <ip[:端口]> <命令...> [--password "****"] ----
+// ---- perlucid remote <ip[:端口]> <命令...> [--password "****"] ----
 static int CmdRemoteExec(const std::vector<std::wstring>& toks) {
     // 提取 --password
     std::wstring pwd;
@@ -829,10 +829,10 @@ static int CmdRemoteExec(const std::vector<std::wstring>& toks) {
         else rest.push_back(toks[k]);
     }
     if (rest.empty() || pwd.empty()) {
-        PrintW(L"[ERROR] Usage: greenlit remote <ip[:port]> <command...> --password \"****\"\r\n"
-               L"        greenlit remote list\r\n"
-               L"        greenlit remote serve [--lan] [--shell]\r\n"
-               L"        greenlit remote <ip> shell \"command\"   (requires the controlled machine's daemon started with --shell)\r\n");
+        PrintW(L"[ERROR] Usage: perlucid remote <ip[:port]> <command...> --password \"****\"\r\n"
+               L"        perlucid remote list\r\n"
+               L"        perlucid remote serve [--lan] [--shell]\r\n"
+               L"        perlucid remote <ip> shell \"command\"   (requires the controlled machine's daemon started with --shell)\r\n");
         return 1;
     }
     bool shellMode = false;
@@ -845,7 +845,7 @@ static int CmdRemoteExec(const std::vector<std::wstring>& toks) {
         else cmdline += t;
     }
     if (shellMode && cmdline.empty()) {
-        PrintW(L"[ERROR] Usage: greenlit remote <ip> shell \"command\"\r\n");
+        PrintW(L"[ERROR] Usage: perlucid remote <ip> shell \"command\"\r\n");
         return 1;
     }
     std::wstring err;
@@ -886,9 +886,9 @@ static int CmdRemoteExec(const std::vector<std::wstring>& toks) {
 
 static void ShowHelp() {
     PrintW(
-        L"Greenlit-cli - turns the GUI into a CLI so agents can drive the interface via cmd/PowerShell\r\n"
+        L"Perlucid-cli - turns the GUI into a CLI so agents can drive the interface via cmd/PowerShell\r\n"
         L"\r\n"
-        L"Usage: greenlit [command]   (with no command, enters the interactive shell, prompt greenlit ~/path>)\r\n"
+        L"Usage: perlucid [command]   (with no command, enters the interactive shell, prompt perlucid ~/path>)\r\n"
         L"\r\n"
         L"Command list:\r\n"
         L"  list windows                     List all open windows\r\n"
@@ -940,7 +940,7 @@ static void ShowHelp() {
         L"Session lock: only one session may control at a time (prevents multiple agents fighting); the lock is held\r\n"
         L"  while a command runs; hitting the lock returns an error; an idle lock auto-expires after 180s; stop/unlock releases it immediately.\r\n"
         L"\r\n"
-        L"Mod system (.glmod):\r\n"
+        L"Mod system (.plmod):\r\n"
         L"  loadmod \"path\"                    Validate and install a mod (syntax/conflict failures raise an error)\r\n"
         L"  unloadmod \"mod name\"              Uninstall a mod\r\n"
         L"  list mods                         List installed mods and their macro signatures\r\n"
@@ -956,19 +956,19 @@ static int CmdStatus() {
     if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
                       0, KEY_QUERY_VALUE, &key) == ERROR_SUCCESS) {
         DWORD type = 0, size = 0;
-        autoStart = (RegQueryValueExW(key, L"GreenlitEngine", NULL, &type, NULL, &size) == ERROR_SUCCESS);
+        autoStart = (RegQueryValueExW(key, L"PerlucidEngine", NULL, &type, NULL, &size) == ERROR_SUCCESS);
         RegCloseKey(key);
     }
-    PrintW(autoStart ? L"Autostart: configured (HKCU Run key)\r\n" : L"Autostart: not configured (run greenlit install to configure)\r\n");
+    PrintW(autoStart ? L"Autostart: configured (HKCU Run key)\r\n" : L"Autostart: not configured (run perlucid install to configure)\r\n");
     // 旧版 SYSTEM 服务残留检查
     SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SERVICE_QUERY_STATUS);
     if (scm) {
-        SC_HANDLE svc = OpenServiceW(scm, L"GreenlitSvc", SERVICE_QUERY_STATUS);
+        SC_HANDLE svc = OpenServiceW(scm, L"PerlucidSvc", SERVICE_QUERY_STATUS);
         if (svc) {
             SERVICE_STATUS st{};
             QueryServiceStatus(svc, &st);
             const wchar_t* s = (st.dwCurrentState == SERVICE_RUNNING) ? L"running" : L"stopped";
-            PrintW((std::wstring(L"Legacy SYSTEM service: still present (") + s + L", recommend running sc delete GreenlitSvc as administrator)\r\n").c_str());
+            PrintW((std::wstring(L"Legacy SYSTEM service: still present (") + s + L", recommend running sc delete PerlucidSvc as administrator)\r\n").c_str());
             CloseServiceHandle(svc);
         }
         else PrintW(L"Legacy SYSTEM service: none\r\n");
@@ -1007,9 +1007,9 @@ static bool ExecuteParsed(const ParsedCmd& p, const std::string& path) {
 
 static bool ParseAndRun(const std::wstring& line, const std::string& path, std::string* activateName);
 
-// ---------------- 模组系统（.glmod：Greenlit Mod） ----------------
-// 模组 = 文本文件，首行 #greenlit-mod，@name/@author/@version/@desc/@macro 指令，
-// @macro 体内逐行写 greenlit 命令，$参数 在执行时展开为带引号的实参。
+// ---------------- 模组系统（.plmod：Perlucid Mod） ----------------
+// 模组 = 文本文件，首行 #perlucid-mod，@name/@author/@version/@desc/@macro 指令，
+// @macro 体内逐行写 perlucid 命令，$参数 在执行时展开为带引号的实参。
 // 安装目录 = exe 同级 mods\；loadmod 校验通过后复制进去，运行时自动扫描加载。
 struct EgMacro {
     std::wstring name;
@@ -1078,7 +1078,7 @@ static bool IsBuiltinCmd(const std::wstring& n) {
     return false;
 }
 
-// 解析 .glmod 文本；返回错误信息（空串 = 成功），错误带行号
+// 解析 .plmod 文本；返回错误信息（空串 = 成功），错误带行号
 static std::wstring ParseModText(const std::wstring& text, EgMod& mod) {
     std::vector<std::wstring> lines;
     {
@@ -1093,8 +1093,8 @@ static std::wstring ParseModText(const std::wstring& text, EgMod& mod) {
     size_t k = 0;
     while (k < lines.size() && isBlank(lines[k])) k++;
     if (k >= lines.size()) return L"File is empty";
-    if (TrimW(lines[k]) != L"#greenlit-mod")
-        return L"Line " + std::to_wstring(k + 1) + L": the first line must be the #greenlit-mod header";
+    if (TrimW(lines[k]) != L"#perlucid-mod")
+        return L"Line " + std::to_wstring(k + 1) + L": the first line must be the #perlucid-mod header";
     k++;
     EgMacro cur;
     bool inMacro = false;
@@ -1157,13 +1157,13 @@ static std::wstring ParseModText(const std::wstring& text, EgMod& mod) {
     return L"";
 }
 
-// 扫描 mods\*.glmod 与 mods\<子文件夹>\*.glmod 全部已安装模组（单个损坏只跳过并警告，不影响其它）
+// 扫描 mods\*.plmod 与 mods\<子文件夹>\*.plmod 全部已安装模组（单个损坏只跳过并警告，不影响其它）
 // 模组统一放在 exe 同级 mods\ 目录，每模组一个文件夹（源码 + README + egm/dll）
 static void LoadInstalledMods(std::vector<EgMod>& out, std::vector<std::wstring>* warnings = nullptr) {
     std::wstring dir = ModsDir();
     std::vector<std::wstring> files;
     WIN32_FIND_DATAW fd{};
-    HANDLE h = FindFirstFileW((dir + L"\\*.glmod").c_str(), &fd);
+    HANDLE h = FindFirstFileW((dir + L"\\*.plmod").c_str(), &fd);
     if (h != INVALID_HANDLE_VALUE) {
         do {
             if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) files.push_back(dir + L"\\" + fd.cFileName);
@@ -1178,7 +1178,7 @@ static void LoadInstalledMods(std::vector<EgMod>& out, std::vector<std::wstring>
             if (!(dd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
             if (wcscmp(dd.cFileName, L".") == 0 || wcscmp(dd.cFileName, L"..") == 0) continue;
             std::wstring sub = dir + L"\\" + dd.cFileName;
-            HANDLE hs = FindFirstFileW((sub + L"\\*.glmod").c_str(), &fd);
+            HANDLE hs = FindFirstFileW((sub + L"\\*.plmod").c_str(), &fd);
             if (hs == INVALID_HANDLE_VALUE) continue;
             do {
                 if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) files.push_back(sub + L"\\" + fd.cFileName);
@@ -1254,7 +1254,7 @@ static int DoLoadMod(const std::wstring& rawPath) {
     }
     std::wstring dir = ModsDir();
     CreateDirectoryW(dir.c_str(), NULL);
-    std::wstring dst = dir + L"\\" + mod.name + L".glmod";
+    std::wstring dst = dir + L"\\" + mod.name + L".plmod";
     if (!CopyFileW(path.c_str(), dst.c_str(), FALSE)) {
         PrintW(L"[ERROR] loadmod failed: failed to write to the mods directory (" + dst + L")\r\n"); return 1;
     }
@@ -1271,7 +1271,7 @@ static int DoLoadMod(const std::wstring& rawPath) {
 static int DoUnloadMod(const std::wstring& rawName) {
     std::wstring name = TrimW(rawName);
     if (!ValidModName(name)) { PrintW(L"[ERROR] Usage: unloadmod \"mod name\"\r\n"); return 1; }
-    std::wstring dst = ModsDir() + L"\\" + name + L".glmod";
+    std::wstring dst = ModsDir() + L"\\" + name + L".plmod";
     if (DeleteFileW(dst.c_str())) { PrintW(L"[OK] Mod '" + name + L"' uninstalled\r\n"); return 0; }
     PrintW(L"[ERROR] Installed mod '" + name + L"' not found\r\n"); return 1;
 }
@@ -1339,7 +1339,7 @@ static int DoStop() {
         pe.dwSize = sizeof(pe);
         if (Process32FirstW(snap, &pe)) {
             do {
-                if (_wcsicmp(pe.szExeFile, L"greenlit_engine.exe") == 0) {
+                if (_wcsicmp(pe.szExeFile, L"perlucid_engine.exe") == 0) {
                     HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pe.th32ProcessID);
                     if (h) { TerminateProcess(h, 0); CloseHandle(h); killed++; }
                 }
@@ -1692,9 +1692,9 @@ static bool ParseAndRun(const std::wstring& line, const std::string& path, std::
         }
         wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
         wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
-        wchar_t dll[MAX_PATH]; _snwprintf(dll, MAX_PATH - 1, L"%s\\greenlit_core.dll", dir);
+        wchar_t dll[MAX_PATH]; _snwprintf(dll, MAX_PATH - 1, L"%s\\perlucid_core.dll", dir);
         HMODULE core = LoadLibraryW(dll);
-        if (!core) { PrintW(L"[ERROR] Failed to load greenlit_core.dll\r\n"); return false; }
+        if (!core) { PrintW(L"[ERROR] Failed to load perlucid_core.dll\r\n"); return false; }
         typedef int (__cdecl *CdpFn3)(const char*, const char*, const char*, char*, int);
         CdpFn3 f = (CdpFn3)GetProcAddress(core, c0 == L"cdpdrag" ? "EgCdpDragCall" : "EgCdpTypeCall");
         if (!f) { PrintW(L"[ERROR] CDP export function not found\r\n"); FreeLibrary(core); return false; }
@@ -1878,7 +1878,7 @@ static bool ParseAndRun(const std::wstring& line, const std::string& path, std::
         strncpy(req.path, path.c_str(), sizeof(req.path) - 1);
         strncpy(req.extra, seq.c_str(), sizeof(req.extra) - 1);
         std::string resp; bool rok = false;
-        if (!SendRequest(req, resp, rok)) { PrintW(L"[ERROR] Cannot connect to the Greenlit engine\r\n"); return false; }
+        if (!SendRequest(req, resp, rok)) { PrintW(L"[ERROR] Cannot connect to the Perlucid engine\r\n"); return false; }
         PrintUtf8(resp);
         return rok;
     }
@@ -1915,7 +1915,7 @@ static bool ParseAndRun(const std::wstring& line, const std::string& path, std::
         strncpy(req.path, path.c_str(), sizeof(req.path) - 1);
         strncpy(req.extra, seq.c_str(), sizeof(req.extra) - 1);
         std::string resp; bool rok = false;
-        if (!SendRequest(req, resp, rok)) { PrintW(L"[ERROR] Cannot connect to the Greenlit engine\r\n"); return false; }
+        if (!SendRequest(req, resp, rok)) { PrintW(L"[ERROR] Cannot connect to the Perlucid engine\r\n"); return false; }
         PrintUtf8(resp);
         return rok;
     }
@@ -2013,7 +2013,7 @@ static bool ParseAndRun(const std::wstring& line, const std::string& path, std::
         std::string u = WtoU(decoded);
         strncpy(req.extra, u.c_str(), sizeof(req.extra) - 1);
         std::string resp; bool rok = false;
-        if (!SendRequest(req, resp, rok)) { PrintW(L"[ERROR] Cannot connect to the Greenlit engine\r\n"); return false; }
+        if (!SendRequest(req, resp, rok)) { PrintW(L"[ERROR] Cannot connect to the Perlucid engine\r\n"); return false; }
         PrintUtf8(resp);
         return rok;
     }
@@ -2029,7 +2029,7 @@ static bool ParseAndRun(const std::wstring& line, const std::string& path, std::
         return true;
     }
     else if (c0 == L"loadmod") {
-        // loadmod "路径" —— 校验并安装 .glmod 模组（失败抛错误）
+        // loadmod "路径" —— 校验并安装 .plmod 模组（失败抛错误）
         return DoLoadMod(JoinTail(toks, i + 1)) == 0;
     }
     else if (c0 == L"unloadmod") {
@@ -2095,12 +2095,12 @@ static bool ParseAndRun(const std::wstring& line, const std::string& path, std::
 static int Repl() {
     std::vector<std::wstring> segments; // 当前路径段，空 = ~
     for (;;) {
-        std::wstring prompt = L"greenlit ~/";
+        std::wstring prompt = L"perlucid ~/";
         for (size_t k = 0; k < segments.size(); k++) {
             prompt += segments[k];
             if (k + 1 < segments.size()) prompt += L"/";
         }
-        if (segments.empty()) prompt = L"greenlit ~> ";
+        if (segments.empty()) prompt = L"perlucid ~> ";
         else prompt += L"> ";
         PrintW(prompt);
         std::wstring line = ReadLine();
@@ -2207,7 +2207,7 @@ int wmain(int argc, wchar_t** argv) {
                 AddDirToUserPath();
                 return 0;
             }
-            PrintW(L"[ERROR] Install failed (greenlit_engine.exe not found or registry write failed)\r\n");
+            PrintW(L"[ERROR] Install failed (perlucid_engine.exe not found or registry write failed)\r\n");
             return 1;
         }
         if (a1 == L"uninstall") {
@@ -2217,9 +2217,9 @@ int wmain(int argc, wchar_t** argv) {
             // 旧 SYSTEM 服务残留检查
             SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SERVICE_QUERY_STATUS);
             if (scm) {
-                SC_HANDLE svc = OpenServiceW(scm, L"GreenlitSvc", SERVICE_QUERY_STATUS);
+                SC_HANDLE svc = OpenServiceW(scm, L"PerlucidSvc", SERVICE_QUERY_STATUS);
                 if (svc) {
-                    PrintW(L"[TIP] Legacy SYSTEM service still present (cannot be deleted without administrator privileges),\r\nrun as administrator: sc delete GreenlitSvc\r\n");
+                    PrintW(L"[TIP] Legacy SYSTEM service still present (cannot be deleted without administrator privileges),\r\nrun as administrator: sc delete PerlucidSvc\r\n");
                     CloseServiceHandle(svc);
                 }
                 CloseServiceHandle(scm);
@@ -2231,7 +2231,7 @@ int wmain(int argc, wchar_t** argv) {
             // set password "****" —— confirm 告示重输，不一致抛错
             if (argc >= 3 && LowerW(argv[2]) == L"password")
                 return CmdSetPassword(argc >= 4 ? argv[3] : L"");
-            PrintW(L"[ERROR] Usage: greenlit set password \"****\"\r\n");
+            PrintW(L"[ERROR] Usage: perlucid set password \"****\"\r\n");
             return 1;
         }
         if (a1 == L"record") {
@@ -2245,7 +2245,7 @@ int wmain(int argc, wchar_t** argv) {
             std::vector<std::wstring> rt;
             for (int k = 2; k < argc; k++) rt.push_back(argv[k]);
             if (rt.empty()) {
-                PrintW(L"[ERROR] Usage: greenlit remote list | serve [--lan] [--shell] | <ip[:port]> <command...> --password \"****\"\r\n");
+                PrintW(L"[ERROR] Usage: perlucid remote list | serve [--lan] [--shell] | <ip[:port]> <command...> --password \"****\"\r\n");
                 return 1;
             }
             if (LowerW(rt[0]) == L"list") return CmdRemoteList();
@@ -2259,9 +2259,9 @@ int wmain(int argc, wchar_t** argv) {
             // 引擎测试模式（当前用户，非 SYSTEM）
             wchar_t dir[MAX_PATH]; GetModuleFileNameW(NULL, dir, MAX_PATH);
             wchar_t* slash = wcsrchr(dir, L'\\'); if (slash) *slash = 0;
-            wchar_t dll[MAX_PATH]; _snwprintf(dll, MAX_PATH - 1, L"%s\\greenlit_core.dll", dir);
+            wchar_t dll[MAX_PATH]; _snwprintf(dll, MAX_PATH - 1, L"%s\\perlucid_core.dll", dir);
             HMODULE core = LoadLibraryW(dll);
-            if (!core) { PrintW(L"[ERROR] greenlit_core.dll not found\r\n"); return 1; }
+            if (!core) { PrintW(L"[ERROR] perlucid_core.dll not found\r\n"); return 1; }
             typedef void (*RunFn)();
             RunFn run = (RunFn)GetProcAddress(core, "EgRunPipeServer");
             if (!run) return 1;
@@ -2275,7 +2275,7 @@ int wmain(int argc, wchar_t** argv) {
         if (!AcquireSessionLock(lockErr)) { PrintW(lockErr); SetConsoleOutputCP(oldCp); return 1; }
         if (!EnsureEngineAtSessionStart()) {
             ReleaseSessionLock();
-            PrintW(L"[ERROR] Greenlit engine unreachable (auto-spawn failed). Run `greenlit install` to configure login autostart,\r\nor run greenlit_engine.exe --console manually to debug\r\n");
+            PrintW(L"[ERROR] Perlucid engine unreachable (auto-spawn failed). Run `perlucid install` to configure login autostart,\r\nor run perlucid_engine.exe --console manually to debug\r\n");
             SetConsoleOutputCP(oldCp);
             return 1;
         }
@@ -2298,7 +2298,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!AcquireSessionLock(lockErr)) { PrintW(lockErr); SetConsoleOutputCP(oldCp); return 1; }
     if (!EnsureEngineAtSessionStart()) {
         ReleaseSessionLock();
-        PrintW(L"[ERROR] Greenlit engine unreachable (auto-spawn failed). Run `greenlit install` to configure login autostart,\r\nor run greenlit_engine.exe --console manually to debug\r\n");
+        PrintW(L"[ERROR] Perlucid engine unreachable (auto-spawn failed). Run `perlucid install` to configure login autostart,\r\nor run perlucid_engine.exe --console manually to debug\r\n");
         SetConsoleOutputCP(oldCp);
         return 1;
     }

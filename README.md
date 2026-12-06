@@ -1,4 +1,4 @@
-# greenlit
+# perlucid
 
 **Turn the Windows GUI into a filesystem — drive any desktop app from the command line. Built for AI agents.**
 
@@ -10,8 +10,8 @@
 `~` is the desktop. `~/window/element` is a path. `activate` is `cd`.
 
 ```powershell
-greenlit 'activate "Notepad"'
-greenlit 'click "OK"'
+perlucid 'activate "Notepad"'
+perlucid 'click "OK"'
 ```
 
 No screenshots. No pixel coordinates. No vision model in the loop.
@@ -22,7 +22,7 @@ No screenshots. No pixel coordinates. No vision model in the loop.
 
 Most computer-use agents work like this: take a screenshot → send the image to a VLM → get back `(x, y)` → click → take another screenshot. Every step costs an image, and every click is a guess at pixels that shifts when a window moves or a font renders differently.
 
-greenlit asks Windows directly, through **UI Automation**. The agent gets a compact text tree with names, control types and rectangles, and acts on **names** instead of coordinates:
+perlucid asks Windows directly, through **UI Automation**. The agent gets a compact text tree with names, control types and rectangles, and acts on **names** instead of coordinates:
 
 ```
 [0] Window | Untitled - Notepad | (0,0)-(1280,720)
@@ -33,7 +33,7 @@ greenlit asks Windows directly, through **UI Automation**. The agent gets a comp
 
 One call replaces a screenshot, and the target stays stable as long as the UI tree does.
 
-| | screenshot + coordinates | greenlit |
+| | screenshot + coordinates | perlucid |
 |---|---|---|
 | Per-step cost | one image | a few hundred bytes of text |
 | Action target | pixel position | element name / control type |
@@ -43,10 +43,10 @@ One call replaces a screenshot, and the target stays stable as long as the UI tr
 
 ## Install
 
-**Download a release** — grab the zip from [Releases](https://github.com/SaeedNo1/greenlit-cli/releases), extract anywhere, then:
+**Download a release** — grab the zip from [Releases](https://github.com/SaeedNo1/perlucid-cli/releases), extract anywhere, then:
 
 ```
-greenlit install
+perlucid install
 ```
 
 This adds the directory to your user `PATH` and registers login autostart (**no UAC, no service, no admin**).
@@ -57,18 +57,18 @@ This adds the directory to your user `PATH` and registers login autostart (**no 
 build.bat
 ```
 
-Artifacts land in `bin\` (`greenlit.exe`, `greenlit_engine.exe`, `greenlit_core.dll`, `remote\greenlit_remote.exe`).
+Artifacts land in `bin\` (`perlucid.exe`, `perlucid_engine.exe`, `perlucid_core.dll`, `remote\perlucid_remote.exe`).
 
 ## Quick start
 
 ```powershell
-greenlit 'list windows'                      # what's on screen
-greenlit 'activate "Notepad"'                # cd into a window (title substring)
-greenlit 'tree'                              # or: list element / find "Save"
-greenlit 'setvalue "Text editor" "hello"'    # write text, no focus needed
-greenlit 'click "Save"'                      # UIA patterns first, coordinates as fallback
-greenlit 'snapshot --b64'                    # verify: PNG inlined as a data URL
-greenlit stop                                # engine exits, glow and cursor disappear
+perlucid 'list windows'                      # what's on screen
+perlucid 'activate "Notepad"'                # cd into a window (title substring)
+perlucid 'tree'                              # or: list element / find "Save"
+perlucid 'setvalue "Text editor" "hello"'    # write text, no focus needed
+perlucid 'click "Save"'                      # UIA patterns first, coordinates as fallback
+perlucid 'snapshot --b64'                    # verify: PNG inlined as a data URL
+perlucid stop                                # engine exits, glow and cursor disappear
 ```
 
 Every command is one process, one line, exit code = success. Easy to shell out to from an agent loop.
@@ -91,17 +91,17 @@ Every command is one process, one line, exit code = success. Easy to shell out t
 | `telluser "markdown"` | Show an on-screen message to the human |
 | `record [--seconds N] [--fps F]` | Record a window event stream (appear/vanish/move/resize/title/icon/focus) + synced screen frames to `bin\records\` |
 | `mouse prefix` | Use the real cursor (smooth accelerate/decelerate) |
-| `loadmod` / `unloadmod` / `list mods` | Install and call `.glmod` / DLL mods |
+| `loadmod` / `unloadmod` / `list mods` | Install and call `.plmod` / DLL mods |
 | `status` / `install` / `uninstall` / `unlock` / `stop` | Management |
 
 ### LAN remote control (opt-in, password-gated)
 
 ```
-greenlit set password "****"          # pure CLI: verify old password, hidden retype
-greenlit install                      # autostart switches to the remote daemon once a password exists
-greenlit remote list                  # discover hosts on the LAN (UDP beacon)
-greenlit remote 192.168.1.5 tree --password "****"
-greenlit remote 192.168.1.5 shell "tasklist" --password "****"
+perlucid set password "****"          # pure CLI: verify old password, hidden retype
+perlucid install                      # autostart switches to the remote daemon once a password exists
+perlucid remote list                  # discover hosts on the LAN (UDP beacon)
+perlucid remote 192.168.1.5 tree --password "****"
+perlucid remote 192.168.1.5 shell "tasklist" --password "****"
 ```
 
 The remote daemon runs on the controlled machine, requires a challenge-response password for
@@ -113,16 +113,16 @@ the engine is actually driven — idle standby is completely invisible.
 App-specific adapters ship as mods (`mods/qq`, `mods/weixin`) — macros become plain commands:
 
 ```powershell
-greenlit qq sendmsg "Alice" "hi"
+perlucid qq sendmsg "Alice" "hi"
 ```
 
 ## How it works
 
 ```
-greenlit.exe (CLI + REPL)
-      │  named pipe \\.\pipe\Greenlit  (DACL: current user SID only)
+perlucid.exe (CLI + REPL)
+      │  named pipe \\.\pipe\Perlucid  (DACL: current user SID only)
       ▼
-greenlit_engine.exe + greenlit_core.dll   (your user, your session)
+perlucid_engine.exe + perlucid_core.dll   (your user, your session)
       ├── uia_engine.cpp   UIA tree walking, clicks, drags, window ops
       ├── cdp_client.cpp   Chrome DevTools Protocol (page JS, virtual screenshots)
       ├── overlay.cpp      green screen glow + virtual cursor
@@ -136,7 +136,7 @@ greenlit_engine.exe + greenlit_core.dll   (your user, your session)
 - **The pipe is scoped to you.** The named pipe DACL is built at runtime from the current user SID, and remote pipe clients are rejected.
 - **One agent at a time.** A session lock (`bin\session.lock`, 180 s idle TTL, PID liveness check) makes concurrent agents fail loudly instead of fighting over the mouse.
 - **Visible by design.** While the engine runs, a green screen glow and a persistent virtual cursor show what is being driven, and the cursor flies to each target. There is no silent mode — a tool that moves your mouse should be something you can see.
-- **Mods are code.** `.glmod` and DLL mods can issue any command the CLI can. Treat a mod exactly like a script you are about to run.
+- **Mods are code.** `.plmod` and DLL mods can issue any command the CLI can. Treat a mod exactly like a script you are about to run.
 
 ## Status
 

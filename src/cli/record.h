@@ -4,7 +4,7 @@
 #include <vector>
 #include <string>
 
-// greenlit record [--seconds N] [--fps F] [--outdir DIR] | greenlit record stop
+// perlucid record [--seconds N] [--fps F] [--outdir DIR] | perlucid record stop
 int CmdRecord(const std::vector<std::wstring>& args);
 
 #endif

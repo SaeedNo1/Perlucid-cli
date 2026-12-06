@@ -13,8 +13,8 @@ g++ -std=c++17 -O2 -municode -shared -o bin\mods\qqmod.dll mods\qq\qqmod.cpp -I 
 ## Install
 
 Put `qqmod.dll` into `bin\mods\` (the `mods\` directory next to the engine; subdirectories
-work too) and restart the engine (`greenlit restart`) to auto-load. Confirm with
-`greenlit list mods`.
+work too) and restart the engine (`perlucid restart`) to auto-load. Confirm with
+`perlucid list mods`.
 
 ## Commands
 

@@ -1,4 +1,4 @@
-// record.cpp —— greenlit record：桌面录制（窗口事件流 + 同步录屏帧）
+// record.cpp —— perlucid record：桌面录制（窗口事件流 + 同步录屏帧）
 // 设计：CLI 侧纯监控（不动引擎、不操控）。500ms 轮询 EnumWindows 跟踪每个
 // 可见顶层窗口的出现/消失/移动/尺寸/标题/图标变化与前台切换，输出时间轴
 // 事件流（stdout + events.log）；同时按 --fps 每秒抓全屏 PNG（GDI+），
@@ -107,7 +107,7 @@ static bool GrabFrame(const std::wstring& dir, int seq, double tSec, std::wstrin
 }
 
 // ---------------- 停止机制 ----------------
-static HANDLE g_stopEvent = NULL; // Local\GreenlitRecordExit（record stop 用）
+static HANDLE g_stopEvent = NULL; // Local\PerlucidRecordExit（record stop 用）
 static volatile bool g_ctrlC = false;
 
 static BOOL WINAPI CtrlCProc(DWORD) { g_ctrlC = true; Sleep(200); return TRUE; }
@@ -136,7 +136,7 @@ int CmdRecord(const std::vector<std::wstring>& args) {
         else if (args[i] == L"--fps" && i + 1 < args.size()) fps = _wtof(args[++i].c_str());
         else if (args[i] == L"--outdir" && i + 1 < args.size()) outDir = args[++i];
         else {
-            Utf8Out(L"[ERROR] Unknown argument. Usage: greenlit record [--seconds N] [--fps F] [--outdir DIR]\r\n");
+            Utf8Out(L"[ERROR] Unknown argument. Usage: perlucid record [--seconds N] [--fps F] [--outdir DIR]\r\n");
             return 1;
         }
     }
@@ -153,9 +153,9 @@ int CmdRecord(const std::vector<std::wstring>& args) {
     CreateDirectoryW(framesDir.c_str(), NULL);
 
     // ---- stop 事件 + 单实例登记 ----
-    g_stopEvent = CreateEventW(NULL, TRUE, FALSE, L"Local\\GreenlitRecordExit");
+    g_stopEvent = CreateEventW(NULL, TRUE, FALSE, L"Local\\PerlucidRecordExit");
     if (g_stopEvent && GetLastError() == ERROR_ALREADY_EXISTS) {
-        Utf8Out(L"[ERROR] A recording is already in progress (run greenlit record stop to stop it)\r\n");
+        Utf8Out(L"[ERROR] A recording is already in progress (run perlucid record stop to stop it)\r\n");
         return 1;
     }
     SetConsoleCtrlHandler(CtrlCProc, TRUE);
