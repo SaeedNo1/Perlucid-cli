@@ -453,7 +453,14 @@ static void HandleSession(SOCKET sock, const std::string& ip) {
     EnterCriticalSection(&g_sessionsCS);
     g_sessions.push_back(ctx);
     LeaveCriticalSection(&g_sessionsCS);
-    ShowWindow(g_uiWnd, SW_SHOWNOACTIVATE); // 有会话即恢复显示（知情告示）
+    if (IsIconic(g_uiWnd)) ShowWindow(g_uiWnd, SW_RESTORE); // 最小化则还原
+    ShowWindow(g_uiWnd, SW_SHOWNOACTIVATE); // 有会话即恢复显示（知情告示），不抢被控者焦点
+    FLASHWINFO fw{};
+    fw.cbSize = sizeof(fw);
+    fw.hwnd = g_uiWnd;
+    fw.dwFlags = FLASHW_ALL | FLASHW_TIMERNOFG;
+    fw.uCount = 0;
+    FlashWindowEx(&fw); // 任务栏持续闪烁直到被控者点击，确保注意到结束控制入口
     EgRemoteAudit(g_auditPath, "session start " + ip + " mode=" + mode);
     // 6) 命令循环
     bool firstShell = true;
