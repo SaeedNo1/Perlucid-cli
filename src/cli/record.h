@@ -4,7 +4,7 @@
 #include <vector>
 #include <string>
 
-// easygui record [--seconds N] [--fps F] [--outdir DIR] | easygui record stop
+// greenlit record [--seconds N] [--fps F] [--outdir DIR] | greenlit record stop
 int CmdRecord(const std::vector<std::wstring>& args);
 
 #endif

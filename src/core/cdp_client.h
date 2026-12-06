@@ -1,4 +1,4 @@
-// EasyGUI-core.dll CDP（Chrome DevTools Protocol）客户端
+// Greenlit-core.dll CDP（Chrome DevTools Protocol）客户端
 // 通过 --remote-debugging-port=9222 直连浏览器，在页面内执行任意 JS
 // 完全虚拟操作：不依赖前台窗口 / 键盘焦点 / IME / 剪贴板 / CSP
 #pragma once

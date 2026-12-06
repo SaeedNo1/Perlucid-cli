@@ -1,4 +1,4 @@
-# easygui
+# greenlit
 
 **Turn the Windows GUI into a filesystem — drive any desktop app from the command line. Built for AI agents.**
 
@@ -10,8 +10,8 @@
 `~` is the desktop. `~/window/element` is a path. `activate` is `cd`.
 
 ```powershell
-easygui 'activate "Notepad"'
-easygui 'click "OK"'
+greenlit 'activate "Notepad"'
+greenlit 'click "OK"'
 ```
 
 No screenshots. No pixel coordinates. No vision model in the loop.
@@ -22,7 +22,7 @@ No screenshots. No pixel coordinates. No vision model in the loop.
 
 Most computer-use agents work like this: take a screenshot → send the image to a VLM → get back `(x, y)` → click → take another screenshot. Every step costs an image, and every click is a guess at pixels that shifts when a window moves or a font renders differently.
 
-easygui asks Windows directly, through **UI Automation**. The agent gets a compact text tree with names, control types and rectangles, and acts on **names** instead of coordinates:
+greenlit asks Windows directly, through **UI Automation**. The agent gets a compact text tree with names, control types and rectangles, and acts on **names** instead of coordinates:
 
 ```
 [0] Window | Untitled - Notepad | (0,0)-(1280,720)
@@ -33,7 +33,7 @@ easygui asks Windows directly, through **UI Automation**. The agent gets a compa
 
 One call replaces a screenshot, and the target stays stable as long as the UI tree does.
 
-| | screenshot + coordinates | easygui |
+| | screenshot + coordinates | greenlit |
 |---|---|---|
 | Per-step cost | one image | a few hundred bytes of text |
 | Action target | pixel position | element name / control type |
@@ -43,10 +43,10 @@ One call replaces a screenshot, and the target stays stable as long as the UI tr
 
 ## Install
 
-**Download a release** — grab the zip from [Releases](https://github.com/SaeedNo1/easygui-cli/releases), extract anywhere, then:
+**Download a release** — grab the zip from [Releases](https://github.com/SaeedNo1/greenlit-cli/releases), extract anywhere, then:
 
 ```
-easygui install
+greenlit install
 ```
 
 This adds the directory to your user `PATH` and registers login autostart (**no UAC, no service, no admin**).
@@ -57,18 +57,18 @@ This adds the directory to your user `PATH` and registers login autostart (**no 
 build.bat
 ```
 
-Artifacts land in `bin\` (`easygui.exe`, `easygui_engine.exe`, `easygui_core.dll`, `remote\easygui_remote.exe`).
+Artifacts land in `bin\` (`greenlit.exe`, `greenlit_engine.exe`, `greenlit_core.dll`, `remote\greenlit_remote.exe`).
 
 ## Quick start
 
 ```powershell
-easygui 'list windows'                      # what's on screen
-easygui 'activate "Notepad"'                # cd into a window (title substring)
-easygui 'tree'                              # or: list element / find "Save"
-easygui 'setvalue "Text editor" "hello"'    # write text, no focus needed
-easygui 'click "Save"'                      # UIA patterns first, coordinates as fallback
-easygui 'snapshot --b64'                    # verify: PNG inlined as a data URL
-easygui stop                                # engine exits, glow and cursor disappear
+greenlit 'list windows'                      # what's on screen
+greenlit 'activate "Notepad"'                # cd into a window (title substring)
+greenlit 'tree'                              # or: list element / find "Save"
+greenlit 'setvalue "Text editor" "hello"'    # write text, no focus needed
+greenlit 'click "Save"'                      # UIA patterns first, coordinates as fallback
+greenlit 'snapshot --b64'                    # verify: PNG inlined as a data URL
+greenlit stop                                # engine exits, glow and cursor disappear
 ```
 
 Every command is one process, one line, exit code = success. Easy to shell out to from an agent loop.
@@ -91,17 +91,17 @@ Every command is one process, one line, exit code = success. Easy to shell out t
 | `telluser "markdown"` | Show an on-screen message to the human |
 | `record [--seconds N] [--fps F]` | Record a window event stream (appear/vanish/move/resize/title/icon/focus) + synced screen frames to `bin\records\` |
 | `mouse prefix` | Use the real cursor (smooth accelerate/decelerate) |
-| `loadmod` / `unloadmod` / `list mods` | Install and call `.egm` / DLL mods |
+| `loadmod` / `unloadmod` / `list mods` | Install and call `.glmod` / DLL mods |
 | `status` / `install` / `uninstall` / `unlock` / `stop` | Management |
 
 ### LAN remote control (opt-in, password-gated)
 
 ```
-easygui set password "****"          # pure CLI: verify old password, hidden retype
-easygui install                      # autostart switches to the remote daemon once a password exists
-easygui remote list                  # discover hosts on the LAN (UDP beacon)
-easygui remote 192.168.1.5 tree --password "****"
-easygui remote 192.168.1.5 shell "tasklist" --password "****"
+greenlit set password "****"          # pure CLI: verify old password, hidden retype
+greenlit install                      # autostart switches to the remote daemon once a password exists
+greenlit remote list                  # discover hosts on the LAN (UDP beacon)
+greenlit remote 192.168.1.5 tree --password "****"
+greenlit remote 192.168.1.5 shell "tasklist" --password "****"
 ```
 
 The remote daemon runs on the controlled machine, requires a challenge-response password for
@@ -113,16 +113,16 @@ the engine is actually driven — idle standby is completely invisible.
 App-specific adapters ship as mods (`mods/qq`, `mods/weixin`) — macros become plain commands:
 
 ```powershell
-easygui qq sendmsg "Alice" "hi"
+greenlit qq sendmsg "Alice" "hi"
 ```
 
 ## How it works
 
 ```
-easygui.exe (CLI + REPL)
-      │  named pipe \\.\pipe\EasyGUI  (DACL: current user SID only)
+greenlit.exe (CLI + REPL)
+      │  named pipe \\.\pipe\Greenlit  (DACL: current user SID only)
       ▼
-easygui_engine.exe + easygui_core.dll   (your user, your session)
+greenlit_engine.exe + greenlit_core.dll   (your user, your session)
       ├── uia_engine.cpp   UIA tree walking, clicks, drags, window ops
       ├── cdp_client.cpp   Chrome DevTools Protocol (page JS, virtual screenshots)
       ├── overlay.cpp      green screen glow + virtual cursor
@@ -136,7 +136,7 @@ easygui_engine.exe + easygui_core.dll   (your user, your session)
 - **The pipe is scoped to you.** The named pipe DACL is built at runtime from the current user SID, and remote pipe clients are rejected.
 - **One agent at a time.** A session lock (`bin\session.lock`, 180 s idle TTL, PID liveness check) makes concurrent agents fail loudly instead of fighting over the mouse.
 - **Visible by design.** While the engine runs, a green screen glow and a persistent virtual cursor show what is being driven, and the cursor flies to each target. There is no silent mode — a tool that moves your mouse should be something you can see.
-- **Mods are code.** `.egm` and DLL mods can issue any command the CLI can. Treat a mod exactly like a script you are about to run.
+- **Mods are code.** `.glmod` and DLL mods can issue any command the CLI can. Treat a mod exactly like a script you are about to run.
 
 ## Status
 

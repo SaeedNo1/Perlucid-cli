@@ -1,10 +1,10 @@
-// EasyGUI-cli 公共 IPC 协议
+// Greenlit-cli 公共 IPC 协议
 // CLI --(命名管道)--> Engine(core.dll)
 #pragma once
 #include <windows.h>
 #include <cstdint>
 
-#define EG_PIPE_NAME L"\\\\.\\pipe\\EasyGUI"
+#define EG_PIPE_NAME L"\\\\.\\pipe\\Greenlit"
 #define EG_REQ_MAGIC 0x31474545UL  // 'EGU1'
 #define EG_RSP_MAGIC 0x31544545UL
 

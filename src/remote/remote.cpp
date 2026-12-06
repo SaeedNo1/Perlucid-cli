@@ -1,14 +1,14 @@
-// easygui_remote.exe：局域网远控守护进程（网络面，常驻）
+// greenlit_remote.exe：局域网远控守护进程（网络面，常驻）
 // 职责边界（敏感行为分散原则：本进程只做网络，不碰 UIA；执行全部转给引擎管道，协议零改动）
 //   - TCP 监听（默认 127.0.0.1:3779，--lan 绑 0.0.0.0 供内网访问）
-//   - UDP beacon 广播（3778 端口每 5s，供 `easygui remote list` 内网发现）
+//   - UDP beacon 广播（3778 端口每 5s，供 `greenlit remote list` 内网发现）
 //   - 挑战-响应认证（nonce 防重放；auth.dat 存 salt+hash，不存明文）
 //   - 认证成功才拉起引擎（绿光自动弹出，被控者可见）
 //   - 每个活跃会话弹出置顶"结束控制"红按钮窗口，被控者可随时一键断开
 //   - shell 会话（需 --shell 开启）弹出屏幕告示，逐条命令写审计日志
 //   - 命令逐条分类（observe/control）+ 审计日志 audit.log
 // 用法：
-//   easygui_remote.exe [--lan] [--port N] [--shell] [--stop]
+//   greenlit_remote.exe [--lan] [--port N] [--shell] [--stop]
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -27,14 +27,14 @@ static WORD  g_port = EG_REMOTE_TCP_PORT_DEFAULT;
 static wchar_t g_dir[MAX_PATH];         // 本 exe 目录（bin\remote）
 static wchar_t g_authPath[MAX_PATH];    // exe_dir\auth.dat
 static wchar_t g_auditPath[MAX_PATH];   // exe_dir\audit.log
-static HANDLE g_stopEvent = NULL;  // Local\EasyGUIRemoteExit
-static HANDLE g_instMutex = NULL;  // Local\EasyGUIRemoteMutex 单实例
+static HANDLE g_stopEvent = NULL;  // Local\GreenlitRemoteExit
+static HANDLE g_instMutex = NULL;  // Local\GreenlitRemoteMutex 单实例
 
 static void Die(const char* utf8) {
     int n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
     std::wstring w(n, 0);
     if (n > 0) MultiByteToWideChar(CP_UTF8, 0, utf8, -1, &w[0], n);
-    MessageBoxW(NULL, w.c_str(), L"EasyGUI Remote", MB_ICONERROR | MB_TOPMOST);
+    MessageBoxW(NULL, w.c_str(), L"Greenlit Remote", MB_ICONERROR | MB_TOPMOST);
     ExitProcess(1);
 }
 
@@ -80,9 +80,9 @@ static bool SendToEngine(const EgRequest& req, std::string& out, bool& ok) {
             Sleep(150);
         }
         if (round == 1) return false;
-        // 拉起引擎（exe_dir\..\easygui_engine.exe --bg，用户态无 UAC）
+        // 拉起引擎（exe_dir\..\greenlit_engine.exe --bg，用户态无 UAC）
         wchar_t exe[MAX_PATH];
-        _snwprintf(exe, MAX_PATH - 1, L"%s\\..\\easygui_engine.exe", g_dir);
+        _snwprintf(exe, MAX_PATH - 1, L"%s\\..\\greenlit_engine.exe", g_dir);
         wchar_t cmd[MAX_PATH + 16];
         _snwprintf(cmd, MAX_PATH + 15, L"\"%s\" --bg", exe);
         STARTUPINFOW si{};
@@ -130,7 +130,7 @@ static void DrawEndButton(HDC dc, HWND btn, bool active) {
     SelectObject(dc, old);
 }
 
-static const wchar_t* const UI_CLASS = L"EasyGUIRemoteCtlWnd";
+static const wchar_t* const UI_CLASS = L"GreenlitRemoteCtlWnd";
 static LRESULT CALLBACK UiWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE: {
@@ -233,7 +233,7 @@ static DWORD WINAPI RemoteUIThread(LPVOID) {
     RegisterClassW(&wc);
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    g_uiWnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, UI_CLASS, L"EasyGUI Remote",
+    g_uiWnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, UI_CLASS, L"Greenlit Remote",
                               WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
                               work.right - 356, work.bottom - 470, 340, 428,
                               NULL, NULL, GetModuleHandleW(NULL), NULL);
@@ -354,7 +354,7 @@ static DWORD WINAPI ShellNoticeThread(LPVOID param) {
     wc.lpfnWndProc = NoticeWndProc;
     wc.hInstance = GetModuleHandleW(NULL);
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
-    wc.lpszClassName = L"EasyGUIRemoteNotice";
+    wc.lpszClassName = L"GreenlitRemoteNotice";
     RegisterClassW(&wc);
     wchar_t msg[1024];
     _snwprintf(msg, 1023, L"⚠ Remote shell notice\n\nHost %s is running a command line on this machine:\n%s\n\n(closes automatically in 15 seconds)",
@@ -362,8 +362,8 @@ static DWORD WINAPI ShellNoticeThread(LPVOID param) {
     delete a;
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    // 标题避开 "EasyGUI 远控" 子串（activate 按 substring 匹配，撞名会激活错窗口）
-    HWND hwnd = CreateWindowExW(WS_EX_TOPMOST, L"EasyGUIRemoteNotice", L"Remote Shell Notice",
+    // 标题避开 "Greenlit 远控" 子串（activate 按 substring 匹配，撞名会激活错窗口）
+    HWND hwnd = CreateWindowExW(WS_EX_TOPMOST, L"GreenlitRemoteNotice", L"Remote Shell Notice",
                                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
                                 work.left + 40, work.top + 40, 480, 220,
                                 NULL, NULL, GetModuleHandleW(NULL), NULL);
@@ -385,7 +385,7 @@ static void HandleSession(SOCKET sock, const std::string& ip) {
     EgRemoteAudit(g_auditPath, "connect " + ip);
     std::vector<BYTE> salt, hash;
     if (!LoadAuth(salt, hash)) {
-        EgFrameSendText(sock, "ERR no password set on the controlled machine (run: easygui set password \"****\")");
+        EgFrameSendText(sock, "ERR no password set on the controlled machine (run: greenlit set password \"****\")");
         EgRemoteAudit(g_auditPath, "auth rejected: no password set, " + ip);
         return;
     }
@@ -611,7 +611,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         else if (a == L"--shell") g_shell = true;
         else if (a == L"--port" && i + 1 < argc) g_port = (WORD)_wtoi(argv[++i]);
         else if (a == L"--stop") {
-            HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\EasyGUIRemoteExit");
+            HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\GreenlitRemoteExit");
             if (ev) {
                 SetEvent(ev); CloseHandle(ev);
                 OutW(L"[OK] remote daemon exit requested\n");
@@ -621,7 +621,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
             return 1;
         }
         else if (a == L"--help" || a == L"-h") {
-            OutW(L"easygui_remote.exe [--lan] [--port N] [--shell] [--stop]\n");
+            OutW(L"greenlit_remote.exe [--lan] [--port N] [--shell] [--stop]\n");
             OutW(L"  --lan    bind 0.0.0.0 for LAN access (default 127.0.0.1 only)\n");
             OutW(L"  --shell  allow shell sessions (disabled by default)\n");
             OutW(L"  --stop   ask the running daemon to exit\n");
@@ -629,12 +629,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         }
     }
     // 单实例
-    g_instMutex = CreateMutexW(NULL, TRUE, L"Local\\EasyGUIRemoteMutex");
+    g_instMutex = CreateMutexW(NULL, TRUE, L"Local\\GreenlitRemoteMutex");
     if (!g_instMutex || GetLastError() == ERROR_ALREADY_EXISTS) {
         OutW(L"[ERROR] remote daemon is already running\n");
         return 1;
     }
-    g_stopEvent = CreateEventW(NULL, TRUE, FALSE, L"Local\\EasyGUIRemoteExit");
+    g_stopEvent = CreateEventW(NULL, TRUE, FALSE, L"Local\\GreenlitRemoteExit");
     // 共享告示窗口（唯一 GUI：状态 + AI 对话框 + 结束控制）——daemon 生命周期内常驻
     InitializeCriticalSection(&g_sessionsCS);
     HANDLE uiThr = CreateThread(NULL, 0, RemoteUIThread, NULL, 0, NULL);
@@ -642,7 +642,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     // 密码就绪检查（未设密码不启动监听——观察/操控/shell 三档全要密码）
     std::vector<BYTE> salt, hash;
     if (!LoadAuth(salt, hash)) {
-        Die("Remote control requires a password first.\n\nRun in a terminal: easygui set password \"****\"\nThen restart the daemon.");
+        Die("Remote control requires a password first.\n\nRun in a terminal: greenlit set password \"****\"\nThen restart the daemon.");
         return 1;
     }
     // TCP 监听

@@ -242,7 +242,7 @@ static DWORD g_fadeT0 = 0;
 static HANDLE g_fadeDoneEvt = NULL;
 #define FADE_MS 450
 
-// 顶部横幅："Agent 正在使用 EasyGUI 控制您的电脑"（启动显示，数秒后淡出）
+// 顶部横幅："Agent 正在使用 Greenlit 控制您的电脑"（启动显示，数秒后淡出）
 static HWND g_banWnd = NULL;
 static HDC g_banDc = NULL;
 static HBITMAP g_banDib = NULL;
@@ -258,7 +258,7 @@ static DWORD WINAPI OverlayThread(LPVOID) {
     // 窗口在本线程创建（动画线程独占窗口）
     WNDCLASSW wc{};
     wc.lpfnWndProc = DefWindowProcW;
-    wc.lpszClassName = L"EasyGUIOverlayCursorV3";
+    wc.lpszClassName = L"GreenlitOverlayCursorV3";
     wc.hInstance = GetModuleHandleW(NULL);
     RegisterClassW(&wc);
     g_ov = CreateWindowExW(
@@ -370,7 +370,7 @@ static DWORD WINAPI OverlayThread(LPVOID) {
                 g.FillEllipse(&dot, 22.0f, 24.0f, 16.0f, 16.0f);
                 Gdiplus::Font f(L"Microsoft YaHei UI", 15.0f, Gdiplus::FontStyleBold);
                 Gdiplus::SolidBrush tb(Gdiplus::Color(240, 230, 238, 246));
-                const wchar_t* bannerText = L"Agent is using EasyGUI to control your computer";
+                const wchar_t* bannerText = L"Agent is using Greenlit to control your computer";
                 g.DrawString(bannerText, (INT)wcslen(bannerText), &f,
                              Gdiplus::PointF(50.0f, 17.0f), &tb);
             }

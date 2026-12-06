@@ -1,4 +1,4 @@
-// EasyGUI-core.dll CDP 客户端实现
+// Greenlit-core.dll CDP 客户端实现
 // 链路: HTTP GET /json 找 webSocketDebuggerUrl -> WS 握手 ->
 //       Runtime.evaluate(expression) -> 解析回包 value
 #define WIN32_LEAN_AND_MEAN

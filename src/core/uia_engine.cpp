@@ -1,4 +1,4 @@
-// EasyGUI-core.dll UIA 引擎实现
+// Greenlit-core.dll UIA 引擎实现
 // 支持 Win32 / Qt / WPF / Electron 等一切暴露 UIA 的框架
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>

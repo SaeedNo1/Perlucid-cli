@@ -1,11 +1,11 @@
-#easygui-mod
+#greenlit-mod
 # WeChat PC adaptation mod (same normalized-window approach as the QQNT mod)
 # Note: written from QQNT field experience; the WeChat side was not verified item by item — coordinates/element names may need tweaking for your version.
 #
 # Requires: the WeChat main window is moved to (100,80) and resized to 1544x1096
 
 @name weixin
-@author EasyGUI
+@author Greenlit
 @version 2.0
 @desc WeChat PC adaptation: open chat, send message (paste via clipboard, CJK-safe)
 

@@ -1,12 +1,12 @@
-# EasyGUI Agent Guide
+# Greenlit Agent Guide
 
 This notice is returned once, on the **first command after tool startup** (not repeated
-during the working session; it returns after `easygui stop`). The last rule is the most
+during the working session; it returns after `greenlit stop`). The last rule is the most
 important one.
 
 ## Hard rules
 
-1. **Run `easygui stop` immediately when the task is done** — otherwise the green screen
+1. **Run `greenlit stop` immediately when the task is done** — otherwise the green screen
    glow and the virtual cursor stay on the user's screen.
 2. **Messages to the user go through `telluser "markdown"`** (rounded message window at the
    bottom-right: `# heading`, `- list`, `**bold**`, `` `code` ``, `\n` for newlines;
@@ -18,9 +18,9 @@ important one.
 5. Window titles change — re-`activate` with a short substring before acting. UAC prompts
    cannot be automated; ask the user to click them.
 6. **Session lock**: only one session may drive the GUI at a time (prevents multiple agents
-   from fighting). Hitting the lock returns "another EasyGUI session is running" — wait for
-   it to finish, or with the user's consent run `easygui unlock`. The lock expires after
-   180 s idle, so it cannot deadlock; `easygui stop` releases it.
+   from fighting). Hitting the lock returns "another Greenlit session is running" — wait for
+   it to finish, or with the user's consent run `greenlit unlock`. The lock expires after
+   180 s idle, so it cannot deadlock; `greenlit stop` releases it.
 
 ## Core loop
 
@@ -29,7 +29,7 @@ waitfor "window" → activate → tree or list element (discover)
 → click / setvalue / send / scroll → snapshot --b64 (verify)
 ```
 
-Wrap the whole command in single quotes in PowerShell: `easygui 'click "OK"'`
+Wrap the whole command in single quotes in PowerShell: `greenlit 'click "OK"'`
 
 ## Command cheat sheet
 
@@ -59,10 +59,10 @@ Wrap the whole command in single quotes in PowerShell: `easygui 'click "OK"'`
 
 ## Management
 
-- `easygui status`: engine / autostart status (probes only, never spawns)
-- `easygui stop`: shut the engine down (glow, cursor and message window all disappear; releases the session lock)
-- `easygui unlock`: force-release the session lock (escape hatch when the lock holder is confirmed dead)
-- `easygui install` / `uninstall`: login-autostart config (no UAC)
+- `greenlit status`: engine / autostart status (probes only, never spawns)
+- `greenlit stop`: shut the engine down (glow, cursor and message window all disappear; releases the session lock)
+- `greenlit unlock`: force-release the session lock (escape hatch when the lock holder is confirmed dead)
+- `greenlit install` / `uninstall`: login-autostart config (no UAC)
 - Any command auto-spawns the engine when it is offline (ready in ~2 s, no UAC)
 
 ## LAN remote control (informed-consent design)
@@ -75,12 +75,12 @@ audited.
 
 ```powershell
 # controlled machine
-easygui set password "****"        # pure CLI: verify current password, hidden retype, mismatch errors out (stores salt+hash, never plaintext)
-easygui remote serve --lan         # start the daemon bin\remote\easygui_remote.exe (--shell required for shell sessions)
+greenlit set password "****"        # pure CLI: verify current password, hidden retype, mismatch errors out (stores salt+hash, never plaintext)
+greenlit remote serve --lan         # start the daemon bin\remote\greenlit_remote.exe (--shell required for shell sessions)
 # controller
-easygui remote list                # discover LAN hosts (UDP beacon, 6 s)
-easygui remote <ip> tree --password "****"          # any local command can run remotely
-easygui remote <ip> shell "dir" --password "****"   # remote cmd (daemon must run with --shell)
+greenlit remote list                # discover LAN hosts (UDP beacon, 6 s)
+greenlit remote <ip> tree --password "****"          # any local command can run remotely
+greenlit remote <ip> shell "dir" --password "****"   # remote cmd (daemon must run with --shell)
 ```
 
 Notes: remote commands bypass the local session lock; `shell` is off by default and the

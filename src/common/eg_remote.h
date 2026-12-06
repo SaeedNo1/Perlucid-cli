@@ -1,9 +1,9 @@
-// EasyGUI-cli 局域网远控协议（CLI / daemon 共享）
+// Greenlit-cli 局域网远控协议（CLI / daemon 共享）
 // 架构（知情同意设计：被控端全程可见，绿光 + 结束控制按钮，不隐藏任何敏感行为）：
-//   控制端 CLI --TCP--> 被控端 easygui_remote.exe（网络面：认证/分类/审计/转发）
-//              --命名管道(协议一行不改)--> easygui_engine.exe（执行面：UIA/鼠标/绿光）
+//   控制端 CLI --TCP--> 被控端 greenlit_remote.exe（网络面：认证/分类/审计/转发）
+//              --命名管道(协议一行不改)--> greenlit_engine.exe（执行面：UIA/鼠标/绿光）
 // wire 协议（所有消息帧 = [4字节小端长度][payload]）：
-//   1) S→C 帧文本 "EGREMOTE1 <salthex> <noncehex>"
+//   1) S→C 帧文本 "GREENLIT1 <salthex> <noncehex>"
 //   2) C→S 帧文本 64 hex 字符 T = SHA256(H字节 || nonce字节)，其中 H = SHA256(utf8密码 || salt字节)
 //      （auth.dat 存 salt+H，不存明文；nonce 防重放）
 //   3) C→S 帧文本 "auto"（观察/操控，引擎命令逐条分类审计）或 "shell"（命令行，需 daemon 开启 --shell）
@@ -22,7 +22,7 @@
 
 #define EG_REMOTE_TCP_PORT_DEFAULT 3779  // 远控 TCP 监听（默认仅 127.0.0.1，--lan 绑 0.0.0.0）
 #define EG_REMOTE_UDP_PORT         3778  // UDP 发现 beacon
-#define EG_REMOTE_BANNER           "EGREMOTE1"
+#define EG_REMOTE_BANNER           "GREENLIT1"
 
 // ---- SHA-256（wincrypt，advapi32）----
 inline bool EgSha256(const BYTE* data, size_t len, BYTE out[32]) {

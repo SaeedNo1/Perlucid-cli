@@ -35,7 +35,7 @@ static bool WriteFull(HANDLE h, const void* buf, DWORD len) {
 }
 
 // restart：先拉起守护子进程（等待本进程退出后重启引擎），再延迟自杀
-// 热替换链路：easygui restart → watcher 就位 → 引擎退出 → watcher 拉起新引擎加载新 core.dll
+// 热替换链路：greenlit restart → watcher 就位 → 引擎退出 → watcher 拉起新引擎加载新 core.dll
 static DWORD WINAPI RestartThread(LPVOID) {
     wchar_t exe[MAX_PATH]; GetModuleFileNameW(NULL, exe, MAX_PATH);
     wchar_t cmd[MAX_PATH + 32];
@@ -64,7 +64,7 @@ static void Dispatch(const EgRequest& req, std::string& out, bool& ok) {
     std::string path = req.path;
     if (path.empty()) path = "~";
     EgLog("req cmd=%s path=%s arg1=%s", req.cmd, path.c_str(), req.arg1);
-    if (strcmp(req.cmd, EG_CMD_PING) == 0) { out = "pong easygui engine"; return; }
+    if (strcmp(req.cmd, EG_CMD_PING) == 0) { out = "pong greenlit engine"; return; }
     if (strcmp(req.cmd, EG_CMD_WINDOWS) == 0)  { ok = EgCmdWindows(path, req.json != 0, out);  return; }
     if (strcmp(req.cmd, EG_CMD_CHILDREN) == 0) { ok = EgCmdChildren(path, req.arg1, req.json != 0, out); return; }
     if (strcmp(req.cmd, EG_CMD_ACTIVATE) == 0) {
@@ -136,7 +136,7 @@ static DWORD WINAPI StopThread(LPVOID) {
 
 void EgRunPipeServer() {
     // 防多实例：同会话只允许一个引擎（Local\ 互斥体按会话隔离，引擎为用户态进程）
-    HANDLE instMutex = CreateMutexW(NULL, TRUE, L"Local\\EasyGUIEngineMutex");
+    HANDLE instMutex = CreateMutexW(NULL, TRUE, L"Local\\GreenlitEngineMutex");
     if (!instMutex || GetLastError() == ERROR_ALREADY_EXISTS) {
         if (instMutex) CloseHandle(instMutex);
         EgLog("EgRunPipeServer: another engine instance is running, exit");
