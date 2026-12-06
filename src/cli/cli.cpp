@@ -2192,7 +2192,7 @@ int wmain(int argc, wchar_t** argv) {
     // 特殊模式
     if (argc >= 2) {
         std::wstring a1 = LowerW(argv[1]);
-        if (a1 == L"help" || a1 == L"/?" || a1 == L"-h") { ShowHelp(); return 0; }
+        if (a1 == L"help" || a1 == L"?" || a1 == L"/?" || a1 == L"-?" || a1 == L"-h") { ShowHelp(); return 0; }
         if (a1 == L"status") { return CmdStatus(); }
         if (a1 == L"stop" || a1 == L"shutdown" || a1 == L"off") { return DoStop(); }
         if (a1 == L"unlock") {
@@ -2293,6 +2293,7 @@ int wmain(int argc, wchar_t** argv) {
     }
 
     // 交互 REPL：先拿会话锁（同一时刻只允许一个会话）
+    ShowHelp(); // 无参数运行 = 先打使用说明，再进交互会话
     std::wstring lockErr;
     if (!AcquireSessionLock(lockErr)) { PrintW(lockErr); SetConsoleOutputCP(oldCp); return 1; }
     if (!EnsureEngineAtSessionStart()) {
