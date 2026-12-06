@@ -18,7 +18,7 @@ echo [1/4] perlucid_core.dll ...
   "%~dp0src\core\pipe_server.cpp" ^
   "%~dp0src\core\svc_install.cpp" ^
   "%~dp0src\core\core.def" ^
-  %INC% -lole32 -loleaut32 -luuid -luser32 -lgdi32 -lgdiplus -ladvapi32 -lshell32 -lntdll -lws2_32 || exit /b 1
+  %INC% -lole32 -loleaut32 -luuid -luser32 -lgdi32 -lgdiplus -ladvapi32 -lshell32 -lntdll -lws2_32 -ldwmapi || exit /b 1
 
 echo [2/4] perlucid_engine.exe ...
 %GCC% %CXXFLAGS% -Wl,--subsystem,windows -o "%OUTDIR%\perlucid_engine.exe" "%~dp0src\engine\engine.cpp" -lole32 -luser32 || exit /b 1

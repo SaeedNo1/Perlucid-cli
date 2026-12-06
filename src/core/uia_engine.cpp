@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <comdef.h>
 #include <uiautomation.h>
+#include <dwmapi.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include "perlucid_ipc.h"
@@ -50,6 +51,7 @@ void EgLog(const char* fmt, ...) {
 // ---------------- 引擎状态 ----------------
 static IUIAutomation* g_uia = nullptr;
 static IUIAutomationTreeWalker* g_walker = nullptr;
+static IUIAutomationCacheRequest* g_findCache = nullptr; // 深搜专用属性缓存（惰性创建）
 
 bool EgEngineInit() {
     if (g_uia) return true;
@@ -64,6 +66,7 @@ bool EgEngineInit() {
     return true;
 }
 void EgEngineShutdown() {
+    if (g_findCache) { g_findCache->Release(); g_findCache = nullptr; }
     if (g_walker) { g_walker->Release(); g_walker = nullptr; }
     if (g_uia)    { g_uia->Release();    g_uia = nullptr; }
 }
@@ -123,8 +126,79 @@ static std::wstring Lower(std::wstring s) {
     for (auto& c : s) c = (wchar_t)towlower(c);
     return s;
 }
+
+// 缓存读取：配合 UIA CacheRequest 批量取回属性；未缓存时退回 Current，语义与 ElemDisplayName 一致
+static std::wstring CachedDisplayName(IUIAutomationElement* el) {
+    BSTR b = NULL;
+    if (SUCCEEDED(el->get_CachedName(&b)) && b && *b) { std::wstring w(b); SysFreeString(b); return w; }
+    if (b) SysFreeString(b);
+    if (SUCCEEDED(el->get_CachedAutomationId(&b)) && b && *b) { std::wstring w(b); SysFreeString(b); return w; }
+    if (b) SysFreeString(b);
+    if (SUCCEEDED(el->get_CachedClassName(&b)) && b && *b) { std::wstring w(b); SysFreeString(b); return w; }
+    if (b) SysFreeString(b);
+    if (SUCCEEDED(el->get_CurrentName(&b)) && b && *b) { std::wstring w(b); SysFreeString(b); return w; }
+    if (b) SysFreeString(b);
+    if (SUCCEEDED(el->get_CurrentAutomationId(&b)) && b && *b) { std::wstring w(b); SysFreeString(b); return w; }
+    if (b) SysFreeString(b);
+    if (SUCCEEDED(el->get_CurrentClassName(&b)) && b && *b) { std::wstring w(b); SysFreeString(b); return w; }
+    if (b) SysFreeString(b);
+    return L"";
+}
+static BOOL CachedIsControl(IUIAutomationElement* el) {
+    BOOL b = FALSE;
+    if (FAILED(el->get_CachedIsControlElement(&b))) el->get_CurrentIsControlElement(&b);
+    return b;
+}
+// 深搜专用 CacheRequest：单次跨进程调用带回 Name/AutomationId/ClassName/IsControl，
+// 遍历每节点从 ~5 次往返降到 ~2 次（大窗口全树深搜 30-60s -> 秒级）
+static IUIAutomationCacheRequest* FindCache() {
+    if (g_findCache) return g_findCache;
+    if (FAILED(g_uia->CreateCacheRequest(&g_findCache)) || !g_findCache) return NULL;
+    g_findCache->AddProperty(UIA_NamePropertyId);
+    g_findCache->AddProperty(UIA_AutomationIdPropertyId);
+    g_findCache->AddProperty(UIA_ClassNamePropertyId);
+    g_findCache->AddProperty(UIA_IsControlElementPropertyId);
+    return g_findCache;
+}
+
+// 枚举过滤（list windows / find / activate 共用）：返回 false 的窗口不进 UIA。
+// 剔除对象：
+// - 无响应窗口（IsHungAppWindow）与 DWM cloaked 窗口（挂起的 UWP 宿主，如 SearchHost）
+// - 已知杂窗类：缩略图/监听/XAML 宿主岛——provider 假死时单次 UIA 调用阻塞 30-60s（实测）
+// - 无标题杂窗（无匹配价值；任务栏/桌面等 shell 窗口除外）
+static bool WindowListable(HWND hwnd, wchar_t* titleOut, int titleCap) {
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return false;
+    if (IsHungAppWindow(hwnd)) return false;
+    BOOL cloaked = FALSE;
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked)
+        return false;
+    wchar_t cls[64] = L"";
+    RealGetWindowClassW(hwnd, cls, 63);
+    static const wchar_t* junkPrefix[] = {
+        L"ThumbnailDeviceHelperWnd", L"DummyDWMListenerWindow", L"XamlExplorerHostIslandWindow",
+    };
+    for (const wchar_t* jp : junkPrefix)
+        if (wcsncmp(cls, jp, wcslen(jp)) == 0) return false;
+    wchar_t title[256] = L"";
+    DWORD_PTR res = 0;
+    if (!SendMessageTimeoutW(hwnd, WM_GETTEXT, 255, (LPARAM)title,
+                             SMTO_ABORTIFHUNG | SMTO_BLOCK, 300, &res))
+        return false; // 挂起/超时窗口跳过
+    if (!title[0]) {
+        static const wchar_t* keep[] = { L"Shell_TrayWnd", L"Progman", L"WorkerW" };
+        bool isKeep = false;
+        for (const wchar_t* kp : keep) if (wcscmp(cls, kp) == 0) { isKeep = true; break; }
+        if (!isKeep) return false;
+    }
+    if (titleOut && titleCap > 0) {
+        wcsncpy(titleOut, title, titleCap - 1);
+        titleOut[titleCap - 1] = 0;
+    }
+    return true;
+}
+
 static bool NameMatch(IUIAutomationElement* el, const std::wstring& key) {
-    std::wstring dn = Lower(ElemDisplayName(el));
+    std::wstring dn = Lower(CachedDisplayName(el));
     return dn.find(Lower(key)) != std::wstring::npos;
 }
 static BOOL IsControlElem(IUIAutomationElement* el) {
@@ -233,28 +307,35 @@ static bool ElemOnScreen(IUIAutomationElement* el) {
     return r.left < vx + vw && r.right > vx && r.top < vy + vh && r.bottom > vy;
 }
 static IUIAutomationElement* DfsFindRec(IUIAutomationElement* el, const std::wstring& key,
-                                        int depth, int& visited, int maxNodes) {
-    if (depth <= 0 || visited >= maxNodes) return NULL;
+                                        int depth, int& visited, int maxNodes, DWORD deadline) {
+    if (depth <= 0 || visited >= maxNodes || GetTickCount() >= deadline) return NULL;
+    IUIAutomationCacheRequest* cache = FindCache();
     IUIAutomationElement* child = NULL;
-    if (FAILED(g_walker->GetFirstChildElement(el, &child)) || !child) return NULL;
+    HRESULT hr = cache ? g_walker->GetFirstChildElementBuildCache(el, cache, &child)
+                       : g_walker->GetFirstChildElement(el, &child);
+    if (FAILED(hr) || !child) return NULL;
     IUIAutomationElement* result = NULL;
     IUIAutomationElement* fallback = NULL;
-    while (child && visited < maxNodes && !result) {
+    while (child && visited < maxNodes && !result && GetTickCount() < deadline) {
         visited++;
-        if (IsControlElem(child) && NameMatch(child, key) && !IsEmptyWindow(child)) {
+        if (CachedIsControl(child) && NameMatch(child, key) && !IsEmptyWindow(child)) {
             if (ElemOnScreen(child)) { result = child; break; }
             if (!fallback) fallback = child; // 屏外副本：记为兜底，继续找可见实例
             IUIAutomationElement* next = NULL;
-            if (FAILED(g_walker->GetNextSiblingElement(child, &next))) next = NULL;
+            HRESULT hrn = cache ? g_walker->GetNextSiblingElementBuildCache(child, cache, &next)
+                                : g_walker->GetNextSiblingElement(child, &next);
+            if (FAILED(hrn)) next = NULL;
             if (!fallback || child != fallback) child->Release();
             child = next;
             continue;
         }
-        IUIAutomationElement* sub = DfsFindRec(child, key, depth - 1, visited, maxNodes);
+        IUIAutomationElement* sub = DfsFindRec(child, key, depth - 1, visited, maxNodes, deadline);
         if (sub) { result = sub; }
         else {
             IUIAutomationElement* next = NULL;
-            if (FAILED(g_walker->GetNextSiblingElement(child, &next))) next = NULL;
+            HRESULT hrn = cache ? g_walker->GetNextSiblingElementBuildCache(child, cache, &next)
+                                : g_walker->GetNextSiblingElement(child, &next);
+            if (FAILED(hrn)) next = NULL;
             child->Release();
             child = next;
         }
@@ -264,10 +345,50 @@ static IUIAutomationElement* DfsFindRec(IUIAutomationElement* el, const std::wst
     return result; // 命中时 child/result 的引用转移给调用方
 }
 
-static IUIAutomationElement* DfsFind(IUIAutomationElement* root, const std::wstring& key, int maxNodes) {
+static IUIAutomationElement* DfsFind(IUIAutomationElement* root, const std::wstring& key, int maxNodes,
+                                     DWORD budgetMs = 3000) {
     int visited = 0;
+    // 时间预算：单个大窗口深搜最多 budgetMs，超时返回已得结果（防止设置 app 级别的巨树拖死调用方）
     // QQNT/Electron 深树：会话列表 Text 项在深度 12 层，10 会漏（QQ 适配实测）
-    return DfsFindRec(root, key, 14, visited, maxNodes);
+    return DfsFindRec(root, key, 14, visited, maxNodes, GetTickCount() + budgetMs);
+}
+
+// 根级首段兜底：EnumWindows 逐窗口搜索（标题/UIA 名匹配 → 窗口内 DfsFind）。
+// 绝不走桌面根的 UIA 子树遍历/FindFirst——单个假死 shell/XAML provider 的
+// 一次调用就会阻塞 30-60s（实测），逐窗口才能隔离并受预算约束
+static IUIAutomationElement* FindTopWindowDeep(const std::wstring& seg, DWORD totalBudgetMs = 8000) {
+    std::vector<HWND> wins;
+    EnumWindows([](HWND hwnd, LPARAM lp) -> BOOL {
+        if (WindowListable(hwnd, nullptr, 0))
+            ((std::vector<HWND>*)lp)->push_back(hwnd);
+        return TRUE;
+    }, (LPARAM)&wins);
+    DWORD deadline = GetTickCount() + totalBudgetMs;
+    IUIAutomationElement* found = NULL;
+    IUIAutomationElement* fallback = NULL;
+    for (HWND h : wins) {
+        if (GetTickCount() >= deadline) break;
+        IUIAutomationElement* el = NULL;
+        if (FAILED(g_uia->ElementFromHandle(h, &el)) || !el) continue;
+        IUIAutomationElement* hit = NULL;
+        if (NameMatch(el, seg) && !IsEmptyWindow(el)) {
+            hit = el; // 引用转移给 hit
+        }
+        else {
+            hit = DfsFind(el, seg, 5000, 2000);
+            el->Release();
+        }
+        if (hit) {
+            if (!IsEmptyWindow(hit)) { found = hit; break; }
+            if (!fallback) fallback = hit; // 屏外/最小化命中记为兜底
+            else hit->Release();
+        }
+    }
+    if (found) {
+        if (fallback) fallback->Release();
+        return found;
+    }
+    return fallback;
 }
 
 static IUIAutomationElement* ResolveSegment(IUIAutomationElement* cur, const std::wstring& seg) {
@@ -312,13 +433,8 @@ static IUIAutomationElement* FindTopWindowFast(const std::wstring& seg) {
     struct Ctx { const std::wstring* seg; HWND h; } ctx{ &seg, NULL };
     EnumWindows([](HWND hwnd, LPARAM lp) -> BOOL {
         Ctx* c = (Ctx*)lp;
-        if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return TRUE;
         wchar_t title[256] = L"";
-        DWORD_PTR res = 0;
-        if (!SendMessageTimeoutW(hwnd, WM_GETTEXT, 255, (LPARAM)title,
-                                 SMTO_ABORTIFHUNG | SMTO_BLOCK, 300, &res))
-            return TRUE; // 挂起/超时窗口跳过
-        title[255] = 0;
+        if (!WindowListable(hwnd, title, 256)) return TRUE; // 与 list windows/find 同口径
         if (wcsstr(title, c->seg->c_str())) { c->h = hwnd; return FALSE; }
         return TRUE;
     }, (LPARAM)&ctx);
@@ -352,12 +468,16 @@ void* EgResolvePathUtf8(const std::string& pathUtf8, std::string& err) {
     bool firstSeg = true;
     for (auto& seg : segs) {
         IUIAutomationElement* next = NULL;
-        if (firstSeg && curEl == root) {
+        bool rootSeg = firstSeg && curEl == root;
+        if (rootSeg) {
             // 首段 = 顶层窗口：走 EnumWindows 防挂匹配（桌面根直接子枚举会被挂起窗口拖死 ~30s）
             next = FindTopWindowFast(seg);
+            if (!next) next = FindTopWindowDeep(seg); // 逐窗口兜底，绝不碰桌面根 UIA 子树
+        }
+        else {
+            next = ResolveSegment(curEl, seg);
         }
         firstSeg = false;
-        if (!next) next = ResolveSegment(curEl, seg);
         if (curEl != root) curEl->Release();
         if (!next) {
             err = EgWideToUtf8((L"element not found: " + seg).c_str());
@@ -385,11 +505,37 @@ static void AppendListLine(std::string& out, int idx, IUIAutomationElement* el) 
     out += "\r\n";
 }
 
+// 顶层窗口列表：Win32 EnumWindows 为准（与 activate/find 同口径）。
+// 旧实现走 UIA 桌面子树枚举，会漏提权 owned dialog（如"系统属性"），且可能被挂起窗口拖死 ~30s
+static bool ListTopWindows(bool json, std::string& out) {
+    std::vector<HWND> wins;
+    EnumWindows([](HWND hwnd, LPARAM lp) -> BOOL {
+        if (WindowListable(hwnd, nullptr, 0))
+            ((std::vector<HWND>*)lp)->push_back(hwnd);
+        return TRUE;
+    }, (LPARAM)&wins);
+    out.clear();
+    int idx = 0;
+    if (json) out = "[";
+    for (HWND h : wins) {
+        IUIAutomationElement* el = NULL;
+        if (FAILED(g_uia->ElementFromHandle(h, &el)) || !el) continue;
+        if (json) JsonElem(out, el, idx == 0);
+        else AppendListLine(out, idx, el);
+        idx++;
+        el->Release();
+    }
+    if (json) out += idx ? "]" : "[]";
+    if (out.empty()) out = "(no windows)";
+    return true;
+}
+
 bool EgCmdWindows(const std::string& path, bool json, std::string& out) {
+    // 根桌面路径（~）直接走 EnumWindows 口径；子路径仍解析后列子元素
+    if (path.empty() || path == "~" || path == "~/") return ListTopWindows(json, out);
     std::string err;
     IUIAutomationElement* el = (IUIAutomationElement*)EgResolvePathUtf8(path, err);
     if (!el) { out = err; return false; }
-    // 只对根桌面列出顶层窗口
     out.clear();
     IUIAutomationElement* child = NULL;
     int idx = 0;
@@ -1286,26 +1432,10 @@ bool EgCmdTree(const std::string& path, const std::string& name, bool json, std:
 // ---------------- waitfor：轮询等待窗口/元素出现 ----------------
 // 按名找顶层窗口（Window/Pane，名字子串匹配，不检查空 rect 以兼容最小化窗口）
 static IUIAutomationElement* FindTopWindowByName(const std::wstring& key) {
-    IUIAutomationElement* root = NULL;
-    if (FAILED(g_uia->GetRootElement(&root)) || !root) return NULL;
-    IUIAutomationElement* child = NULL;
-    IUIAutomationElement* found = NULL;
-    if (SUCCEEDED(g_walker->GetFirstChildElement(root, &child)) && child) {
-        while (child && !found) {
-            BOOL ctrl = IsControlElem(child);
-            CONTROLTYPEID ct = 0; child->get_CurrentControlType(&ct);
-            if (ctrl && (ct == UIA_WindowControlTypeId || ct == UIA_PaneControlTypeId) && NameMatch(child, key))
-                found = child;
-            else {
-                IUIAutomationElement* next = NULL;
-                if (FAILED(g_walker->GetNextSiblingElement(child, &next))) next = NULL;
-                child->Release();
-                child = next;
-            }
-        }
-    }
-    root->Release();
-    return found;
+    // 先走 EnumWindows 防挂匹配（与 activate/list windows 同口径，不被挂起/提权窗口拖死）
+    IUIAutomationElement* fast = FindTopWindowFast(key);
+    if (fast) return fast;
+    return FindTopWindowDeep(key); // 逐窗口兜底，不碰桌面根 UIA 子树（假死 provider 会阻塞 30-60s）
 }
 
 bool EgCmdWaitFor(const std::string& path, const std::string& name, long timeoutMs, std::string& out) {
@@ -1367,24 +1497,27 @@ static void NameTokens(const std::wstring& key, std::vector<std::wstring>& toks)
     if (!cur.empty()) toks.push_back(cur);
 }
 // 多 token：全部 token 都必须是显示名的子串（不区分大小写）
-static bool NameMatchAll(IUIAutomationElement* el, const std::vector<std::wstring>& toks) {
-    std::wstring dn = Lower(ElemDisplayName(el));
+static bool NameMatchAll(const std::wstring& displayName, const std::vector<std::wstring>& toks) {
+    std::wstring dn = Lower(displayName);
     if (dn.empty()) return false;
     for (auto& t : toks) if (dn.find(Lower(t)) == std::wstring::npos) return false;
     return !toks.empty();
 }
 static void FindRec(IUIAutomationElement* el, const std::wstring& pathSoFar,
                     const std::vector<std::wstring>& toks,
-                    int depth, int& hits, int& visited, std::string& out) {
-    if (depth <= 0 || hits >= 30 || visited >= 8000) return;
+                    int depth, int& hits, int& visited, DWORD deadline, std::string& out) {
+    if (depth <= 0 || hits >= 30 || visited >= 8000 || GetTickCount() >= deadline) return;
+    IUIAutomationCacheRequest* cache = FindCache();
     IUIAutomationElement* child = NULL;
-    if (FAILED(g_walker->GetFirstChildElement(el, &child)) || !child) return;
-    while (child && hits < 30 && visited < 8000) {
-        if (IsControlElem(child)) {
+    HRESULT hr = cache ? g_walker->GetFirstChildElementBuildCache(el, cache, &child)
+                       : g_walker->GetFirstChildElement(el, &child);
+    if (FAILED(hr) || !child) return;
+    while (child && hits < 30 && visited < 8000 && GetTickCount() < deadline) {
+        if (CachedIsControl(child)) {
             visited++;
-            std::wstring dn = ElemDisplayName(child);
+            std::wstring dn = CachedDisplayName(child);
             if (dn.empty()) dn = L"(no name)";
-            if (NameMatchAll(child, toks)) {
+            if (NameMatchAll(dn, toks)) {
                 hits++;
                 EgRect r = ElemRect(child);
                 char buf[1200];
@@ -1394,10 +1527,12 @@ static void FindRec(IUIAutomationElement* el, const std::wstring& pathSoFar,
                          r.left, r.top, r.right, r.bottom);
                 out += buf;
             }
-            FindRec(child, pathSoFar + L"/" + dn, toks, depth - 1, hits, visited, out);
+            FindRec(child, pathSoFar + L"/" + dn, toks, depth - 1, hits, visited, deadline, out);
         }
         IUIAutomationElement* next = NULL;
-        if (FAILED(g_walker->GetNextSiblingElement(child, &next))) next = NULL;
+        HRESULT hrn = cache ? g_walker->GetNextSiblingElementBuildCache(child, cache, &next)
+                            : g_walker->GetNextSiblingElement(child, &next);
+        if (FAILED(hrn)) next = NULL;
         child->Release();
         child = next;
     }
@@ -1412,33 +1547,54 @@ bool EgCmdFind(const std::string& name, std::string& out) {
     out.clear();
     int hits = 0;
     int visited = 0;
-    IUIAutomationElement* root = NULL;
-    if (FAILED(g_uia->GetRootElement(&root))) { out = "cannot get desktop root"; return false; }
-    IUIAutomationElement* child = NULL;
-    if (SUCCEEDED(g_walker->GetFirstChildElement(root, &child)) && child) {
-        while (child && hits < 30) {
-            if (IsControlElem(child)) {
-                std::wstring dn = ElemDisplayName(child);
-                if (dn.empty()) dn = L"(no name)";
-                if (NameMatchAll(child, toks)) {
-                    hits++;
-                    EgRect r = ElemRect(child);
-                    char buf[800];
-                    snprintf(buf, sizeof buf, "%s | %s | (%ld,%ld)-(%ld,%ld)\r\n",
-                             EgWideToUtf8(dn.c_str()).c_str(),
-                             EgWideToUtf8(ElemTypeName(child).c_str()).c_str(),
-                             r.left, r.top, r.right, r.bottom);
-                    out += buf;
-                }
-                FindRec(child, dn, toks, 6, hits, visited, out);
-            }
-            IUIAutomationElement* next = NULL;
-            if (FAILED(g_walker->GetNextSiblingElement(child, &next))) next = NULL;
-            child->Release();
-            child = next;
-        }
+    // 顶层窗口枚举：Win32 EnumWindows 为准（与 list windows/activate 同口径，
+    // 不漏提权 owned dialog；UIA 桌面子树枚举会被挂起窗口拖死 ~30s）
+    std::vector<HWND> wins;
+    EnumWindows([](HWND hwnd, LPARAM lp) -> BOOL {
+        if (WindowListable(hwnd, nullptr, 0))
+            ((std::vector<HWND>*)lp)->push_back(hwnd);
+        return TRUE;
+    }, (LPARAM)&wins);
+    EgLog("find: begin \"%s\", %d top windows, total budget 8000 ms", name.c_str(), (int)wins.size());
+    for (HWND w : wins) {
+        wchar_t t[128] = L"";
+        DWORD_PTR res = 0;
+        SendMessageTimeoutW(w, WM_GETTEXT, 127, (LPARAM)t, SMTO_ABORTIFHUNG | SMTO_BLOCK, 300, &res);
+        EgLog("find: top hwnd=%p title=%s", (void*)w, EgWideToUtf8(t).c_str());
     }
-    root->Release();
+    // 双层预算：每扇顶层窗口最多 2s，全部窗口合计最多 8s，超时跳过返回已得结果
+    DWORD start = GetTickCount();
+    DWORD totalDeadline = start + 8000;
+    for (HWND h : wins) {
+        if (hits >= 30) break;
+        DWORD now = GetTickCount();
+        if (now >= totalDeadline) break;
+        DWORD winDeadline = now + 2000;
+        if (winDeadline > totalDeadline) winDeadline = totalDeadline;
+        DWORD t0 = GetTickCount();
+        IUIAutomationElement* el = NULL;
+        EgLog("find: hwnd=%p efh enter", (void*)h);
+        HRESULT fhr = g_uia->ElementFromHandle(h, &el);
+        EgLog("find: hwnd=%p efh hr=0x%08X %lu ms", (void*)h, (unsigned)fhr, GetTickCount() - t0);
+        if (FAILED(fhr) || !el) continue;
+        std::wstring dn = ElemDisplayName(el);
+        EgLog("find: hwnd=%p name=%s %lu ms", (void*)h,
+              EgWideToUtf8(dn.c_str()).c_str(), GetTickCount() - t0);
+        if (dn.empty()) dn = L"(no name)";
+        if (NameMatchAll(dn, toks)) {
+            hits++;
+            EgRect r = ElemRect(el);
+            char buf[800];
+            snprintf(buf, sizeof buf, "%s | %s | (%ld,%ld)-(%ld,%ld)\r\n",
+                     EgWideToUtf8(dn.c_str()).c_str(),
+                     EgWideToUtf8(ElemTypeName(el).c_str()).c_str(),
+                     r.left, r.top, r.right, r.bottom);
+            out += buf;
+        }
+        FindRec(el, dn, toks, 6, hits, visited, winDeadline, out);
+        EgLog("find: hwnd=%p walk done %lu ms visited=%d", (void*)h, GetTickCount() - t0, visited);
+        el->Release();
+    }
     if (!hits) { out = "no matches for: " + name; return false; }
     char buf[64];
     snprintf(buf, sizeof buf, "(%d matches)", hits);
@@ -1631,7 +1787,7 @@ bool EgCmdJs(const std::string& path, const std::string& code, std::string& out)
                     child->get_CurrentBoundingRectangle(&r);
                     if (ct == UIA_WindowControlTypeId && (r.right - r.left) > 0) {
                         int v2 = 0;
-                        IUIAutomationElement* probe = DfsFindRec(child, L"地址和搜索栏", 30, v2, 3000);
+                        IUIAutomationElement* probe = DfsFindRec(child, L"地址和搜索栏", 30, v2, 3000, GetTickCount() + 3000);
                         if (probe) {
                             probe->Release();
                             // 校验窗口有标题：Electron 隐藏窗/无标题窗也含地址栏元素，会误选导致标题回读为空
@@ -1674,7 +1830,7 @@ bool EgCmdJs(const std::string& path, const std::string& code, std::string& out)
     // 1. 深查定位地址栏（同时触发 Chromium a11y 树展开）
     EgLog("js: hWin=%p, searching address bar", (void*)hWin);
     int visited = 0;
-    IUIAutomationElement* addr = DfsFindRec(win, L"地址和搜索栏", 30, visited, 8000);
+    IUIAutomationElement* addr = DfsFindRec(win, L"地址和搜索栏", 30, visited, 8000, GetTickCount() + 3000);
     if (!addr) { out = "address bar not found (not a Chromium/Edge window?)"; EgLog("js: addr not found, visited=%d", visited); if (win != el) win->Release(); el->Release(); return false; }
     EgLog("js: addr found visited=%d", visited);
 
@@ -1698,7 +1854,7 @@ bool EgCmdJs(const std::string& path, const std::string& code, std::string& out)
     bool executed = false;
     for (int attempt = 0; attempt < 3 && !executed; attempt++) {
         int v3 = 0;
-        IUIAutomationElement* addr = DfsFindRec(win, L"地址和搜索栏", 30, v3, 8000);
+        IUIAutomationElement* addr = DfsFindRec(win, L"地址和搜索栏", 30, v3, 8000, GetTickCount() + 3000);
         if (!addr) { EgLog("js: attempt%d addr not found", attempt); break; }
         IUIAutomationValuePattern* vp = NULL;
         if (SUCCEEDED(addr->GetCurrentPatternAs(UIA_ValuePatternId, IID_IUIAutomationValuePattern, (void**)&vp)) && vp) {
