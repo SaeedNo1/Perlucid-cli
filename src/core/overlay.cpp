@@ -253,6 +253,12 @@ static DWORD g_banT0 = 0;
 #define BAN_HOLD 5000
 #define BAN_FADE 600
 
+// 待机隐藏模式（--bg 自启动）：overlay 窗口只创建不显示，
+// 收到第一条真实命令时唤醒显示（绿光+光标+横幅）——对齐远控"待机无绿光"设计
+static volatile LONG g_idleHidden = 0;
+static volatile LONG g_awake = 0;
+static volatile LONG g_wake = 0;
+
 static DWORD WINAPI OverlayThread(LPVOID) {
     GdipEnsureStarted();
     // 窗口在本线程创建（动画线程独占窗口）
@@ -310,13 +316,16 @@ static DWORD WINAPI OverlayThread(LPVOID) {
                 BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
                 if (!UpdateLayeredWindow(glow, sdc, &dst, &sz, gdc, &src, 0, &bf, ULW_ALPHA))
                     EgLog("overlay: glow ULW failed");
-                else
-                    EgLog("overlay: green glow shown");
                 ReleaseDC(NULL, sdc);
-                ShowWindow(glow, SW_SHOWNOACTIVATE);
                 // 保留资源供淡出（不删）
                 g_glowWnd = glow; g_glowDc = gdc; g_glowDib = gdib; g_glowBits = gb;
                 g_glowW = vw; g_glowH = vh; g_glowX = vx; g_glowY = vy;
+                if (g_idleHidden)
+                    EgLog("overlay: green glow ready (idle hidden)");
+                else {
+                    ShowWindow(glow, SW_SHOWNOACTIVATE);
+                    EgLog("overlay: green glow shown");
+                }
             }
             DeleteDC(gdc);
         }
@@ -334,8 +343,12 @@ static DWORD WINAPI OverlayThread(LPVOID) {
         s_white = false; s_firstShow = true; s_visible = true; s_phase = P_NONE;
         RenderFrame(memDc, bits, (long)cx - OV_W / 2, (long)cy - OV_H / 2, -1, 0);
         Present(memDc, bits, (long)cx - OV_W / 2, (long)cy - OV_H / 2, 1.0f);
-        ShowWindow(g_ov, SW_SHOWNOACTIVATE);
-        EgLog("overlay: persistent cursor shown at screen center");
+        if (g_idleHidden)
+            EgLog("overlay: persistent cursor ready (idle hidden)");
+        else {
+            ShowWindow(g_ov, SW_SHOWNOACTIVATE);
+            EgLog("overlay: persistent cursor shown at screen center");
+        }
     }
 
     // ---- 顶部横幅：启动提示（显示 BAN_HOLD 后淡出） ----
@@ -392,9 +405,15 @@ static DWORD WINAPI OverlayThread(LPVOID) {
                 BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
                 UpdateLayeredWindow(g_banWnd, sdc, &dst, &sz, g_banDc, &src, 0, &bf, ULW_ALPHA);
                 ReleaseDC(NULL, sdc);
-                ShowWindow(g_banWnd, SW_SHOWNOACTIVATE);
-                g_banT0 = GetTickCount();
-                EgLog("overlay: banner shown");
+                if (g_idleHidden) {
+                    g_banDone = true; // 待机隐藏：横幅延迟到唤醒时再显示
+                    EgLog("overlay: banner ready (idle hidden)");
+                }
+                else {
+                    ShowWindow(g_banWnd, SW_SHOWNOACTIVATE);
+                    g_banT0 = GetTickCount();
+                    EgLog("overlay: banner shown");
+                }
             }
         }
     }
@@ -402,6 +421,22 @@ static DWORD WINAPI OverlayThread(LPVOID) {
     DWORD lastTick = GetTickCount();
     for (;;) {
         if (InterlockedExchangeAdd(&g_exit, 0)) break;
+
+        // ---- 待机唤醒：第一条真实命令到达，整体显示（绿光+横幅+光标） ----
+        if (g_wake) {
+            g_wake = 0;
+            if (!g_awake) {
+                g_awake = 1;
+                if (g_glowWnd) ShowWindow(g_glowWnd, SW_SHOWNOACTIVATE);
+                if (g_banWnd && g_banDc) {
+                    ShowWindow(g_banWnd, SW_SHOWNOACTIVATE);
+                    g_banT0 = GetTickCount();
+                    g_banDone = false;
+                }
+                ShowWindow(g_ov, SW_SHOWNOACTIVATE);
+                EgLog("overlay: wake on first command");
+            }
+        }
 
         // ---- stop 优雅退出：绿光 + 横幅 + 虚拟光标整体渐隐 ----
         if (g_fadeOut) {
@@ -516,6 +551,16 @@ void OverlayFadeOut() {
     g_fadeT0 = GetTickCount();
     g_fadeOut = true;
     WaitForSingleObject(g_fadeDoneEvt, 800);
+}
+
+// 待机隐藏开关（须在 OverlayStart 前调用）
+void OverlaySetIdleHidden() { g_idleHidden = 1; }
+
+// 唤醒：第一条真实命令到达时由管道线程调用，overlay 线程统一显示全部窗口
+void OverlayWake() {
+    if (!g_idleHidden || g_awake || !g_thread) return;
+    g_wake = 1;
+    SetEvent(g_evt);
 }
 
 static void PostJob(AnimJob* job) {

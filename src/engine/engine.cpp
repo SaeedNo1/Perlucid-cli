@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <wchar.h>
 
-typedef void (*RunPipeServerFn)();
+typedef void (*RunPipeServerFn)(int idleHidden);
 
 static wchar_t g_dir[MAX_PATH] = L"";
 
@@ -18,7 +18,7 @@ static void InitDir() {
     wchar_t* slash = wcsrchr(g_dir, L'\\'); if (slash) *slash = 0;
 }
 
-static int RunEngine() {
+static int RunEngine(bool bgIdle) {
     // 正常启动即清除 stop 哨兵（保证之后 perlucid restart 的守护能正常拉起）
     {
         wchar_t sf[MAX_PATH];
@@ -43,7 +43,7 @@ static int RunEngine() {
     if (!core) return 2;
     RunPipeServerFn run = (RunPipeServerFn)GetProcAddress(core, "EgRunPipeServer");
     if (!run) return 3;
-    run(); // 阻塞
+    run(bgIdle ? 1 : 0); // --bg：overlay 待机隐藏，首条命令唤醒（开机绿光不再出现）
     if (SUCCEEDED(hr)) CoUninitialize();
     return 0;
 }
@@ -87,5 +87,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR cmdline, int) {
     InitDir();
     if (cmdline && wcsncmp(cmdline, L"--watch ", 8) == 0)
         return WatchPid(cmdline + 8);
-    return RunEngine();
+    // --bg（登录自启/CLI 自动拉起/远控守护）：overlay 待机隐藏；--console 与无参前台调试：立即显示
+    bool bgIdle = cmdline && wcsstr(cmdline, L"--bg") != NULL;
+    return RunEngine(bgIdle);
 }

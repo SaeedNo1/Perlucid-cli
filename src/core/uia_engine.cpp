@@ -353,6 +353,34 @@ static IUIAutomationElement* DfsFind(IUIAutomationElement* root, const std::wstr
     return DfsFindRec(root, key, 14, visited, maxNodes, GetTickCount() + budgetMs);
 }
 
+// ---- UIA 调用防挂死：worker 线程 + 超时放弃 ----
+// 假死 provider（百度网盘实测）单次 ElementFromHandle 阻塞 ~60s（UIA 内部超时），
+// 时间预算限制不了单次调用；worker 超时即放弃该窗口，worker 稍后自行结束
+struct EgEfhCtx { HWND h; HRESULT hr; IUIAutomationElement* el; };
+static DWORD WINAPI EgEfhWorker(LPVOID p) {
+    EgEfhCtx* c = (EgEfhCtx*)p;
+    HRESULT hr0 = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    c->hr = g_uia->ElementFromHandle(c->h, &c->el);
+    if (SUCCEEDED(hr0)) CoUninitialize();
+    return 0;
+}
+// 超时返回 false；命中超时时堆上下文留给 worker（主线程绝不再碰），避免悬垂写
+static bool EgElementFromHandleTimed(HWND h, DWORD ms, IUIAutomationElement** out) {
+    EgEfhCtx* c = new EgEfhCtx{ h, E_FAIL, NULL };
+    HANDLE th = CreateThread(NULL, 0, EgEfhWorker, c, 0, NULL);
+    if (!th) { delete c; return false; }
+    DWORD w = WaitForSingleObject(th, ms);
+    CloseHandle(th);
+    if (w == WAIT_OBJECT_0) {
+        bool ok = SUCCEEDED(c->hr) && c->el;
+        if (ok) *out = c->el;
+        delete c;
+        return ok;
+    }
+    EgLog("uia: ElementFromHandle timeout %lu ms hwnd=%p, skipped", ms, (void*)h);
+    return false; // 超时/等待失败：泄漏 ctx 给仍在运行的 worker
+}
+
 // 根级首段兜底：EnumWindows 逐窗口搜索（标题/UIA 名匹配 → 窗口内 DfsFind）。
 // 绝不走桌面根的 UIA 子树遍历/FindFirst——单个假死 shell/XAML provider 的
 // 一次调用就会阻塞 30-60s（实测），逐窗口才能隔离并受预算约束
@@ -369,7 +397,7 @@ static IUIAutomationElement* FindTopWindowDeep(const std::wstring& seg, DWORD to
     for (HWND h : wins) {
         if (GetTickCount() >= deadline) break;
         IUIAutomationElement* el = NULL;
-        if (FAILED(g_uia->ElementFromHandle(h, &el)) || !el) continue;
+        if (!EgElementFromHandleTimed(h, 1000, &el)) continue;
         IUIAutomationElement* hit = NULL;
         if (NameMatch(el, seg) && !IsEmptyWindow(el)) {
             hit = el; // 引用转移给 hit
@@ -440,7 +468,7 @@ static IUIAutomationElement* FindTopWindowFast(const std::wstring& seg) {
     }, (LPARAM)&ctx);
     if (!ctx.h) return NULL;
     IUIAutomationElement* el = NULL;
-    if (FAILED(g_uia->ElementFromHandle(ctx.h, &el)) || !el) return NULL;
+    if (!EgElementFromHandleTimed(ctx.h, 1000, &el)) return NULL;
     return el;
 }
 
@@ -519,7 +547,7 @@ static bool ListTopWindows(bool json, std::string& out) {
     if (json) out = "[";
     for (HWND h : wins) {
         IUIAutomationElement* el = NULL;
-        if (FAILED(g_uia->ElementFromHandle(h, &el)) || !el) continue;
+        if (!EgElementFromHandleTimed(h, 1000, &el)) continue;
         if (json) JsonElem(out, el, idx == 0);
         else AppendListLine(out, idx, el);
         idx++;
@@ -1573,10 +1601,8 @@ bool EgCmdFind(const std::string& name, std::string& out) {
         if (winDeadline > totalDeadline) winDeadline = totalDeadline;
         DWORD t0 = GetTickCount();
         IUIAutomationElement* el = NULL;
-        EgLog("find: hwnd=%p efh enter", (void*)h);
-        HRESULT fhr = g_uia->ElementFromHandle(h, &el);
-        EgLog("find: hwnd=%p efh hr=0x%08X %lu ms", (void*)h, (unsigned)fhr, GetTickCount() - t0);
-        if (FAILED(fhr) || !el) continue;
+        if (!EgElementFromHandleTimed(h, 1000, &el)) continue;
+        EgLog("find: hwnd=%p efh ok %lu ms", (void*)h, GetTickCount() - t0);
         std::wstring dn = ElemDisplayName(el);
         EgLog("find: hwnd=%p name=%s %lu ms", (void*)h,
               EgWideToUtf8(dn.c_str()).c_str(), GetTickCount() - t0);

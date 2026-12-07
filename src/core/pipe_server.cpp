@@ -10,8 +10,8 @@
 #include "telluser.h"
 #include "cdp_client.h"
 
-// DLL 导出：阻塞式运行管道服务（engine.exe 调用）
-extern "C" __declspec(dllexport) void EgRunPipeServer();
+// DLL 导出：阻塞式运行管道服务（engine.exe 调用；idleHidden=1 时 overlay 待机隐藏，首条命令唤醒）
+extern "C" __declspec(dllexport) void EgRunPipeServer(int idleHidden);
 
 static bool ReadFull(HANDLE h, void* buf, DWORD len) {
     DWORD got = 0;
@@ -65,6 +65,8 @@ static void Dispatch(const EgRequest& req, std::string& out, bool& ok) {
     if (path.empty()) path = "~";
     EgLog("req cmd=%s path=%s arg1=%s", req.cmd, path.c_str(), req.arg1);
     if (strcmp(req.cmd, EG_CMD_PING) == 0) { out = "pong perlucid engine"; return; }
+    // 待机隐藏模式：ping（探活）与 stop（退出）之外的任何命令都唤醒 overlay
+    if (strcmp(req.cmd, EG_CMD_STOP) != 0) OverlayWake();
     if (strcmp(req.cmd, EG_CMD_WINDOWS) == 0)  { ok = EgCmdWindows(path, req.json != 0, out);  return; }
     if (strcmp(req.cmd, EG_CMD_CHILDREN) == 0) { ok = EgCmdChildren(path, req.arg1, req.json != 0, out); return; }
     if (strcmp(req.cmd, EG_CMD_ACTIVATE) == 0) {
@@ -134,7 +136,7 @@ static DWORD WINAPI StopThread(LPVOID) {
     return 0;
 }
 
-void EgRunPipeServer() {
+void EgRunPipeServer(int idleHidden) {
     // 防多实例：同会话只允许一个引擎（Local\ 互斥体按会话隔离，引擎为用户态进程）
     HANDLE instMutex = CreateMutexW(NULL, TRUE, L"Local\\PerlucidEngineMutex");
     if (!instMutex || GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -148,7 +150,8 @@ void EgRunPipeServer() {
         CloseHandle(instMutex);
         return;
     }
-    OverlayStart(); // 装饰光标（常驻）+ 绿色屏幕光晕
+    if (idleHidden) OverlaySetIdleHidden(); // 必须在 OverlayStart 前置位
+    OverlayStart(); // 装饰光标（常驻）+ 绿色屏幕光晕（idleHidden 时待机不显示）
     TellUserStart(); // agent→用户 markdown 消息窗口
     SECURITY_ATTRIBUTES sa{};
     sa.nLength = sizeof(sa);

@@ -10,3 +10,7 @@ void OverlayNotifyClick(long x, long y, const wchar_t* name);
 void OverlayNotifyDrag(long sx, long sy, long tx, long ty, const wchar_t* name);
 // 优雅退出：绿光/横幅/虚拟光标整体渐隐（同步 ~450ms），之后进程自行退出
 void OverlayFadeOut();
+// 待机隐藏（--bg 自启动）：overlay 只创建不显示，须在 OverlayStart 前调用
+void OverlaySetIdleHidden();
+// 唤醒：第一条真实命令到达时显示绿光/横幅/光标（幂等）
+void OverlayWake();
