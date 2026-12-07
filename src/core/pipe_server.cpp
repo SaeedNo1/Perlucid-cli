@@ -130,6 +130,7 @@ static void HandleClient(HANDLE pipe) {
 
 // stop：绿光/横幅/光标渐隐（~450ms）后进程退出
 static DWORD WINAPI StopThread(LPVOID) {
+    EgLog("stop: thread entered");
     OverlayFadeOut();
     EgLog("stop: fade done, exiting");
     ExitProcess(0);

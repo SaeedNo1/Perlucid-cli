@@ -550,7 +550,9 @@ void OverlayFadeOut() {
     if (g_fadeOut) { WaitForSingleObject(g_fadeDoneEvt, 800); return; }
     g_fadeT0 = GetTickCount();
     g_fadeOut = true;
-    WaitForSingleObject(g_fadeDoneEvt, 800);
+    EgLog("overlay: fade-out flag set, waiting");
+    DWORD w = WaitForSingleObject(g_fadeDoneEvt, 800);
+    EgLog("overlay: fade wait result=%lu", w);
 }
 
 // 待机隐藏开关（须在 OverlayStart 前调用）

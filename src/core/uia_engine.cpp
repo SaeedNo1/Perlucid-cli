@@ -588,8 +588,36 @@ bool EgCmdWindows(const std::string& path, bool json, std::string& out) {
     return true;
 }
 
+// 子元素枚举防挂死：walk 放进 worker（2s 超时放弃）——假死 provider 单次
+// GetFirstChildElement/GetNextSibling 就会阻塞 ~60s（百度网盘/夸克实测），
+// 时间预算限制不了单次调用；超时丢弃结果（buffer 泄漏给 worker，绝不再碰）
+struct ChildrenWalkCtx {
+    IUIAutomationElement* el;
+    bool json;
+    int idx;
+    std::string* out; // 仅收条目，不含 json 方括号
+    HANDLE done;
+};
+static DWORD WINAPI ChildrenWalkWorker(LPVOID p) {
+    ChildrenWalkCtx* c = (ChildrenWalkCtx*)p;
+    IUIAutomationElement* child = NULL;
+    if (SUCCEEDED(g_walker->GetFirstChildElement(c->el, &child)) && child) {
+        while (child) {
+            if (IsControlElem(child)) {
+                if (c->json) JsonElem(*c->out, child, c->idx == 0);
+                else AppendListLine(*c->out, c->idx, child);
+                c->idx++;
+            }
+            IUIAutomationElement* next = NULL;
+            if (FAILED(g_walker->GetNextSiblingElement(child, &next))) next = NULL;
+            child->Release(); child = next;
+        }
+    }
+    SetEvent(c->done);
+    return 0;
+}
+
 bool EgCmdChildren(const std::string& path, const std::string& name, bool json, std::string& out) {
-    std::string err;
     // 单命令模式支持目标名：list element "窗口名" / "~/窗口/子" 等价于先 activate
     std::string p = path;
     if (!name.empty()) {
@@ -597,27 +625,41 @@ bool EgCmdChildren(const std::string& path, const std::string& name, bool json, 
         else if (p == "~" || p.empty()) p = "~/" + name;
         else p += "/" + name;
     }
+    // 根桌面：改走 EnumWindows 口径（UIA 桌面子树遍历会踩假死 provider，单次阻塞 60s）
+    if (p.empty() || p == "~" || p == "~/") return ListTopWindows(json, out);
+    std::string err;
     IUIAutomationElement* el = (IUIAutomationElement*)EgResolvePathUtf8(p, err);
     if (!el) { out = err; return false; }
-    out.clear();
-    IUIAutomationElement* child = NULL;
-    int idx = 0;
-    if (json) out = "[";
-    if (SUCCEEDED(g_walker->GetFirstChildElement(el, &child)) && child) {
-        while (child) {
-            if (IsControlElem(child)) {
-                if (json) JsonElem(out, child, idx == 0);
-                else AppendListLine(out, idx, child);
-                idx++;
-            }
-            IUIAutomationElement* next = NULL;
-            if (FAILED(g_walker->GetNextSiblingElement(child, &next))) next = NULL;
-            child->Release(); child = next;
-        }
+    ChildrenWalkCtx* ctx = new ChildrenWalkCtx{ el, json, 0, new std::string(),
+                                                CreateEventW(NULL, TRUE, FALSE, NULL) };
+    HANDLE th = CreateThread(NULL, 0, ChildrenWalkWorker, ctx, 0, NULL);
+    if (!th) { // 极罕见：线程创建失败，退回同步 walk（可用性优先）
+        ctx->done = NULL;
+        ChildrenWalkWorker(ctx);
+        CloseHandle(ctx->done);
+        bool ok = true;
+        out = *ctx->out;
+        int idx = ctx->idx;
+        if (json) out = "[" + out + (idx ? "]" : "]");
+        if (out.empty()) out = "(no child elements)";
+        delete ctx->out; delete ctx;
+        el->Release();
+        return ok;
     }
-    el->Release();
-    if (json) out += idx ? "]" : "[]";
+    DWORD w = WaitForSingleObject(th, 2000);
+    CloseHandle(th);
+    if (w != WAIT_OBJECT_0) {
+        // 超时：worker/ctx/el/out 全部留给 worker，主线程立刻返回明确错误
+        out = "children walk timed out (2s): UIA provider unresponsive on this element";
+        return false;
+    }
+    out = *ctx->out;
+    int idx = ctx->idx;
+    if (json) out = "[" + out + (idx ? "]" : "]");
     if (out.empty()) out = "(no child elements)";
+    CloseHandle(ctx->done);
+    delete ctx->out; delete ctx;
+    el->Release();
     return true;
 }
 
@@ -1430,6 +1472,12 @@ bool EgCmdTree(const std::string& path, const std::string& name, bool json, std:
         else if (p == "~" || p.empty()) p = "~/" + name;
         else p += "/" + name;
     } // tree "窗口名" 单命令直达
+    // 桌面根拒绝 tree：会深搜 UIA 桌面子树，假死 provider 单次调用阻塞 60s；
+    // 先 activate 窗口或用 list windows
+    if (p.empty() || p == "~" || p == "~/") {
+        out = "tree on desktop root is not supported; use 'list windows' or activate a window first";
+        return false;
+    }
     IUIAutomationElement* el = (IUIAutomationElement*)EgResolvePathUtf8(p, err);
     if (!el) { out = err; return false; }
     if (json) {
