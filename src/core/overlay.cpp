@@ -422,6 +422,17 @@ static DWORD WINAPI OverlayThread(LPVOID) {
     for (;;) {
         if (InterlockedExchangeAdd(&g_exit, 0)) break;
 
+        // ---- 消息泵：可见的 overlay 窗口必须响应系统同步广播（WM_SETTINGCHANGE 等）。
+        //      本线程没有泵时窗口 5s 后被判"未响应"，AppHangB1 直接关掉进程
+        //      （实测：每次唤醒后 10-30s 引擎被系统关闭）----
+        {
+            MSG msg;
+            while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+
         // ---- 待机唤醒：第一条真实命令到达，整体显示（绿光+横幅+光标） ----
         if (g_wake) {
             g_wake = 0;
